@@ -1,9 +1,13 @@
 # Implement all image transform realted functions in this file. Use pyvista, numpy and skimage
 import numpy as np
 import pyvista as pv
-from scipy.ndimage import label, gaussian_filter
+from scipy.ndimage import label, gaussian_filter, binary_fill_holes
+from skimage.measure import marching_cubes
 from skimage.transform import resize
+from scipy.linalg import eigh
+from scipy.spatial import KDTree
 from skimage import io
+from mitopology.mito_object import MitoObject, Attribute
 
 def scale_polydata(polydata, mito_object):
     points = polydata.points
@@ -18,6 +22,12 @@ def sample_background_intensity(scalars, N=1000):
 
 def poisson_gen(mu):
     return np.random.poisson(mu)
+
+def clear_image_boundaries(image):
+    image[[0, -1], :, :] = 0
+    image[:, [0, -1], :] = 0
+    image[:, :, [0, -1]] = 0
+    return image
 
 def convert_16bit_to_8bit(image):
     # Check if the image is already 8-bit
@@ -90,7 +100,43 @@ def binarize_and_convert_double_to_char(image, threshold):
     
     return image8
 
-def fill_holes_vectorized(image_data):
+def label_connected_components(image_data, threshold, connectivity=6):
+    """
+    Label connected components in a 3D volume using 6-way connectivity.
+    
+    Parameters:
+    - image_data: 3D NumPy array representing the image/volume data
+    - threshold: Threshold to binarize the image (consider values above the threshold)
+    - connectivity: Number of neighbors for connectivity (default is 6)
+    
+    Returns:
+    - labeled_volume: 3D array with labeled components
+    - component_sizes: List of component sizes
+    - num_components: Number of connected components
+    """
+    # Binary volume based on threshold (1 = object, 0 = background)
+    binary_volume = (image_data > threshold).astype(np.int32)
+    
+    # Define the connectivity for 6-way in 3D (connectivity in x, y, z directions)
+    if connectivity == 6:
+        # Create the 6-connectivity structure
+        structure = np.array([[[0, 0, 0], [0, 1, 0], [0, 0, 0]],  # z-1 slice
+                              [[0, 1, 0], [1, 1, 1], [0, 1, 0]],  # z slice
+                              [[0, 0, 0], [0, 1, 0], [0, 0, 0]]]) # z+1 slice
+    else:
+        # Default to 26-connectivity if a different value is provided
+        structure = np.ones((3, 3, 3), dtype=np.int32)
+    
+    # Label connected components
+    labeled_volume, num_components = label(binary_volume, structure=structure)
+    
+    # Calculate the size of each component (bincount returns number of voxels per label)
+    component_sizes = np.bincount(labeled_volume.ravel())
+    
+    # Return labeled volume, component sizes (ignoring size for label 0), and number of components
+    return labeled_volume, component_sizes[1:], num_components
+
+def fill_holes(image_data):
     """
     Fill holes in a 3D image using a connected-component labeling approach, fully vectorized.
 
@@ -106,7 +152,7 @@ def fill_holes_vectorized(image_data):
     # scalars = image_data.point_data['ImageScalars']
     
     # Create a binary volume: 1 for holes (where scalar is 0), 0 otherwise
-    volume = np.where(image_data == 0, 1, 0)
+    # volume = np.where(image_data == 0, 1, 0)
     
     # Define 6-connectivity offsets for neighbors (shift in x, y, z directions)
     structure = np.array([[[0, 0, 0], 
@@ -120,18 +166,20 @@ def fill_holes_vectorized(image_data):
                         [[0, 0, 0], 
                         [0, 1, 0], 
                         [0, 0, 0]]])
+
+    return binary_fill_holes(image_data, structure)
     
     # Reshape the volume for easier handling
     # volume = volume.reshape(dims)
 
     # Perform connected component labeling using scipy's label function
    
-    labeled_volume, _ = label(volume, structure=structure)
+    # labeled_volume, _ = label(volume, structure=structure)
 
     # Now, we modify only the scalar data at the points where the label indicates a filled hole
     # mask = labeled_volume < -1  # Find points where label < -1 (i.e., filled holes)
     # Can't use -1 here need to change this
-    image_data[labeled_volume < -1] = 255
+    # image_data[labeled_volume < -1] = 255
     # We only modify the points/scalars that correspond to these points in the original data
     # scalars[mask.ravel()] = 255  # Set the scalar value to 255 for points in filled holes
     # image_data[mask] = 255
@@ -352,7 +400,7 @@ def get_vesselness(sigma, image_data, mitoObject):
     # Store vesselness values in the masked region
     vesselness[mask] = ft_new
 
-    return vesselness
+    return vesselness, L2, L3
 
 
 #  ================================================================
@@ -438,70 +486,123 @@ def estimate_tubule_width(skeleton: pv.PolyData, surface: pv.PolyData, mito_obje
 
     return skeleton
 
-def multiscale_vesselness(mitoObject):
-    Image = None
-    Dim = None
 
-    if mitoObject.Type == "TIF":
-        # Loading multi-paged TIFF file using scikit-image
-        try:
-            tiff_stack = io.imread(mitoObject.FileName + ".tif")
-            Dim = tiff_stack.shape
-        except Exception as e:
-            print(f"File {mitoObject.FileName}.tif cannot be opened. Error: {str(e)}")
-            return -1
+def get_iso_counters(image, threshold):
+
+    # Step 2: Extract isosurface (contours) using marching cubes
+    verts, faces, normals, values = marching_cubes(image, level=threshold)
+    # Step 3: Round the vertices to the nearest integer and ensure they're within the bounds
+    verts_rounded = np.round(verts).astype(int)
+
+    # Step 4: Clip the rounded vertices to ensure they stay within the grid bounds
+    # This step is important if some vertices are outside the bounds of the image due to rounding
+    output_shape = image.shape
+    verts_clipped = np.clip(verts_rounded, 0, np.array(output_shape) - 1)
+
+    # Step 5: Create a binary 3D grid for storing the isosurface using vectorized operations
+    iso_surface_binary = np.zeros(output_shape, dtype=np.uint8)
+
+    # Use numpy's advanced indexing to set the vertices in the binary grid to True
+    iso_surface_binary[verts_clipped[:, 0], verts_clipped[:, 1], verts_clipped[:, 2]] = 255
+    return iso_surface_binary
+
+
+# /* ================================================================
+#    WIDTH ANALYSIS
+# =================================================================*/
+def estimate_tubule_width(skeleton: pv.PolyData, surface: pv.PolyData, mito_object):
+    print("Calculating tubules width...")
+
+    # Step 1: Extract points from skeleton and surface
+    skeleton_points = skeleton.points
+    surface_points = surface.points
+
+    # Step 2: Create a KDTree for fast nearest neighbor searches
+    tree = KDTree(surface_points)
+
+    # Parameters
+    n = 3  # Number of closest points to consider
+    N = skeleton.n_points  # Number of points in the skeleton
+
+    # Step 3: Find the nearest neighbors for all skeleton points
+    distances, indices = tree.query(skeleton_points, k=n)
+
+    # Step 4: Calculate widths based on the distances
+    widths = 2.0 * np.sum(distances, axis=1) / n  # Average width for each point
+
+    # Step 5: Calculate average width and standard deviation
+    av_w = np.mean(widths)
+    sd_w = np.std(widths)
+
+    # Step 6: Assign the calculated widths to the skeleton as point data
+    skeleton.point_data["Width"] = widths
+
+    # Step 7: Store attributes in mito_object
+    mito_object.attributes.append(Attribute("Average width (um)", av_w))
+    mito_object.attributes.append(Attribute("Std width (um)", sd_w))
+
+    # return widths  # Return widths if needed
+
+def estimate_tubule_length(skeleton: pv.PolyData):
+    N = skeleton.n_points  # Number of points in the skeleton
+    lengths = np.zeros(N)  # Initialize length array
+
+    # Step 1: Extract points from the skeleton
+    points = skeleton.points
+
+    # Step 2: Initialize the lengths for each edge
+    # Iterate through all cells (edges) of the skeleton
+    for edge in range(skeleton.n_cells):
+        cell = skeleton.get_cell(edge)  # Get the current cell (edge)
+        point_ids = cell.point_ids  # Get point IDs for this edge
+
+        # Step 3: Calculate lengths for this edge
+        edge_points = points[point_ids]
+        edge_length = np.sum(np.sqrt(np.sum(np.diff(edge_points, axis=0)**2, axis=1)))
+
+        # Step 4: Assign length to all points in this edge
+        lengths[point_ids] = edge_length
+
+    # Step 5: Assign the calculated lengths to the skeleton as point data
+    skeleton.point_data["Length"] = lengths
+
+def get_volume_from_skeleton_length_and_width(poly_data: pv.PolyData, mito_object: MitoObject):
+    # Retrieve points and width data
+    points = poly_data.points
+    width_array = poly_data.point_data["Width"]
+    
+    # Retrieve cell connectivity (edges)
+    cells = poly_data.cells
+    n_cells = poly_data.n_cells
+
+    # Initialize arrays for lengths and volume contributions
+    lengths = np.zeros(n_cells)
+    volumes = np.zeros(n_cells)
+
+    # Calculate lengths and volumes in a vectorized manner
+    for edge in range(n_cells):
+        # Get the point indices of the current edge
+        cell = cells[edge]
         
-        # Exporting resampled images if required
-        if mitoObject.export_image_resampled:
-            resampled_stack = resize(tiff_stack, (Dim[0], Dim[1], Dim[2]), preserve_range=True)
-            io.imsave(mitoObject.FileName + "_resampled.tif", resampled_stack.astype(np.uint16))
+        # Extract coordinates of the two endpoints
+        r1 = points[cell[0]]
+        r2 = points[cell[1]]
 
-        if Dim[2] == 1:
-            avg_bkgrd = sample_background_intensity(tiff_stack)
+        # Calculate the distance between points
+        h = np.linalg.norm(r2 - r1)
+        
+        # Half widths at the two endpoints
+        R1 = 0.5 * width_array[cell[0]]
+        R2 = 0.5 * width_array[cell[1]]
 
-            print(f"2D Image Detected...")
-            print(f"\tAvg Background Intensity: {avg_bkgrd:.3f}")
+        # Store the calculated length and volume contribution for this edge
+        lengths[edge] = h
+        volumes[edge] = (np.pi / 3.0) * h * (R1**2 + R2**2 + R1 * R2)
 
-            sz = 7
-            # Initialize the output image with background intensity
-            Image = np.full((Dim[0], Dim[1], sz), avg_bkgrd, dtype=np.float32)
-            
-            # Generate independent Poisson noise for z < 2 or z > sz - 3
-            Image[:, :, :2] = avg_bkgrd + 0.1 * np.random.poisson(avg_bkgrd, size=(Dim[0], Dim[1], 2))
-            Image[:, :, -2:] = avg_bkgrd + 0.1 * np.random.poisson(avg_bkgrd, size=(Dim[0], Dim[1], 2))
-            
-            # Copy the 2D TIFF slice to the middle slices (2 ≤ z ≤ sz-3)
-            Image[:, :, 2:sz-2] = np.repeat(tiff_stack[:, :, np.newaxis], sz-4, axis=2)
+    # Calculate total length and total volume
+    total_length = np.sum(lengths)
+    total_volume = np.sum(volumes)
 
-        else:
-            if mitoObject.resample > 0:
-                resample_factor = mitoObject.resample / mitoObject.dxy
-                resampled_stack = resize(tiff_stack, (Dim[0], Dim[1], int(Dim[2] * resample_factor)), preserve_range=True)
-                Image = resampled_stack
-                mitoObject.dz = mitoObject.dxy
-            else:
-                Image = tiff_stack
-
-    elif mitoObject.Type == "VTK":
-        try:
-            # Reading VTK file using PyVista
-            Image = pv.read(mitoObject.FileName + "-mitovolume.vtk")
-        except Exception as e:
-            print(f"File {mitoObject.FileName}-mitovolume.vtk cannot be opened. Error: {str(e)}")
-            return -1
-    else:
-        print("Format not recognized.")
-        return -1
-
-    # Assuming for now we read tif file directly into numpy array
-    # // Shifting the Stack to (0,0,0) and storing the
-    # // original origin in mitoObject->
-    # double *Origin = Image -> GetOrigin();
-    # mitoObject->Ox = Origin[0];
-    # mitoObject->Oy = Origin[1];
-    # mitoObject->Oz = Origin[2];
-    # Image -> SetOrigin(0,0,0);
-
-    # Conversion 16-bit to 8-bit
-    Image = convert_16bit_to_8bit(Image)
-    Dim = Image.shape
+    # Store attributes in mito_object
+    mito_object.attributes.append(Attribute("Total length (um)", total_length))
+    mito_object.attributes.append(Attribute("Volume from length (um3)", total_volume))

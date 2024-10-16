@@ -1,7 +1,9 @@
 import argparse
 import os
+import time
 import numpy as np
 from skimage import io
+from skimage.morphology import skeletonize
 from mitopology.mito_object import MitoObject
 from imageTransforms import *
 
@@ -24,35 +26,6 @@ _improve_skeleton_quality = True
 ssdx_sort = [0, -1, 0, 1, 0, 0, -1, 0, 1, 0, -1, 1, 1, -1, -1, 0, 1, 0, -1, 1, 1, -1, -1, 1, 1, -1]
 ssdy_sort = [0, 0, -1, 0, 1, 0, 0, -1, 0, 1, -1, -1, 1, 1, 0, -1, 0, 1, -1, -1, 1, 1, -1, -1, 1, 1]
 ssdz_sort = [-1, 0, 0, 0, 0, 1, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, -1, -1, -1, -1, 1, 1, 1, 1]
-
-# # Get X, Y, Z from ID in a 3D NumPy array
-# def get_coords_from_id(id, dims):
-#     z = id // (dims[0] * dims[1])
-#     y = (id % (dims[0] * dims[1])) // dims[0]
-#     x = id % dims[0]
-#     return x, y, z
-
-# # Get ID from X, Y, Z
-# def get_id_from_coords(x, y, z, dims):
-#     return x + y * dims[0] + z * dims[0] * dims[1]
-
-# def get_reflected_id(x, y, z, dims):
-#     rx = np.ceil(0.5 * dims[0])
-#     ry = np.ceil(0.5 * dims[1])
-#     rz = np.ceil(0.5 * dims[2])
-    
-#     sx = -rx if x - (rx - 0.5) < 0 else dims[0] - rx
-#     sy = -ry if y - (ry - 0.5) < 0 else dims[1] - ry
-#     sz = -rz if z - (rz - 0.5) < 0 else dims[2] - rz
-    
-#     return get_id_from_coords(x - sx, y - sy, z - sz, dims)
-
-def sort_abs(l1, l2, l3):
-    arr = sorted([l1, l2, l3], key=lambda x: abs(x))
-    return arr
-
-def frobenius_norm(M):
-    return np.linalg.norm(M, 'fro')
 
 def scale_polydata(polydata, mito_object):
     points = polydata.points
@@ -294,6 +267,256 @@ def export_config_file(mito_object, mitograph_version, _dxy, _dz, _rad, _div_thr
         
         # Write current timestamp
         f.write(f"{time.ctime(time.time())}\n")
+
+
+def convertToNumpyArray(image_data: pv.ImageData):
+    # Access the scalars from the ImageData
+    keys = image_data.point_data.keys()
+    # Check if any scalar array exists
+    if not keys:
+        raise ValueError("No scalar data found in the ImageData.")
+    
+    scalars = image_data.point_data[keys[0]]  # Replace 'Scalars' with the actual name of your scalar array
+
+    # Convert to NumPy array
+    numpy_array = scalars.reshape(image_data.dimensions)  # Reshape according to the image dimensions
+
+    # Rearrange the axes to convert from (x, y, z) to (z, y, x)
+    numpy_array = np.transpose(numpy_array, (2, 1, 0))  # Change axes order
+
+    return numpy_array
+
+def convertToPloyData(image):
+    # Step 2: Convert the binary numpy array to a PyVista structured grid
+    # Get the indices of the non-zero elements (i.e., where the binary image is True)
+    z_indices, y_indices, x_indices = np.nonzero(image)
+
+    # Create a points array from the indices (z, y, x) format
+    points = np.vstack((z_indices, y_indices, x_indices)).T
+    return pv.PolyData(points)
+
+def scale_polydata(poly_data, mitoObject):
+    points = poly_data.points
+    scaled_points = points.copy()  # Create a copy of the original points
+    scaled_points[:, 0] = _dxy * (points[:, 0] + mitoObject.Ox)  # Scale x-coordinates
+    scaled_points[:, 1] = _dxy * (points[:, 1] + mitoObject.Oy)  # Scale y-coordinates
+    scaled_points[:, 2] = _dz * (points[:, 2] + mitoObject.Oz)   # Scale z-coordinates
+    poly_data.points = scaled_points  # Update points in PolyData
+
+def setOrigin(image_data, mitoObject):
+    # Store the original origin
+    origin = image_data.origin  # Get the original origin
+    mitoObject.Ox, mitoObject.Oy, mitoObject.Oz = origin  # Store the original origin
+
+    # Shift the points to the new origin (0,0,0)
+    image_data.origin = (0.0, 0.0, 0.0)
+
+def map_image_intensity(skeleton: pv.PolyData, image_data: pv.ImageData, nneigh: int):
+    # Get image dimensions
+    dim = image_data.dimensions
+
+    # Get the skeleton points and round them to grid coordinates
+    points = skeleton.points
+    scaled_points = points / np.array([_dxy, _dxy, _dz])
+    rounded_points = np.round(scaled_points).astype(int)
+
+    # Initialize the intensity array
+    intensities = np.zeros(len(rounded_points))
+
+    # Neighbors offset arrays (assuming they are defined similarly to the original code)
+    # ssdx_sort, ssdy_sort, and ssdz_sort should be defined as 1D NumPy arrays
+    offsets = np.array(list(zip(ssdx_sort, ssdy_sort, ssdz_sort)))
+
+    # Calculate intensity for each point in the skeleton
+    for idx, (x, y, z) in enumerate(rounded_points):
+        # Create an array of neighbor coordinates
+        neighbor_coords = offsets + np.array([x, y, z])
+
+        # Filter neighbors that are within bounds
+        valid_neighbors = (
+            (neighbor_coords[:, 0] >= 0) & (neighbor_coords[:, 0] < dim[0]) &
+            (neighbor_coords[:, 1] >= 0) & (neighbor_coords[:, 1] < dim[1]) &
+            (neighbor_coords[:, 2] >= 0) & (neighbor_coords[:, 2] < dim[2])
+        )
+
+        # Extract valid neighbor coordinates
+        valid_neighbor_coords = neighbor_coords[valid_neighbors]
+
+        # Extract intensity values from image data
+        if valid_neighbor_coords.size > 0:
+            intensities[idx] = np.mean([
+                image_data.get_scalar_component_as_double(x, y, z, 0)
+                for x, y, z in valid_neighbor_coords
+            ])
+
+    # Set the intensity array as a point data array in the skeleton
+    skeleton.point_data['Intensity'] = intensities
+
+def write_skeleton_to_txt(skeleton: pv.PolyData, mito_object: MitoObject):
+    # Retrieve the point data arrays for Width and Intensity
+    width_array = skeleton.point_data["Width"]
+    intensity_array = skeleton.point_data["Intensity"]
+
+    # Open a file to write the data
+    with open(f"{mito_object.FileName}.txt", "w") as fw:
+        # Write the header
+        fw.write("line_id\tpoint_id\tx\ty\tz\twidth_(um)\tpixel_intensity\n")
+
+        # Iterate through the cells (lines) and their points
+        for edge in range(skeleton.n_cells):
+            cell = skeleton.cells[edge]
+            for id in range(len(cell)):
+                p = cell[id]  # Point ID in the cell
+                point = skeleton.points[p]  # Get the point coordinates
+                # Write the data for the point
+                fw.write(f"{edge}\t{id}\t{point[0]:.5f}\t{point[1]:.5f}\t{point[2]:.5f}\t"
+                          f"{width_array[p]:.5f}\t{intensity_array[p]:.5f}\n")
+
+
+def multiscale_vesselness(mitoObject):
+    Image = None
+    Dim = None
+
+    if mitoObject.Type == "TIF":
+        # Loading multi-paged TIFF file using scikit-image
+        try:
+            tiff_stack = pv.read(mitoObject.FileName + ".tif")
+            setOrigin(tiff_stack, mitoObject)
+
+            tiff_stack = convertToNumpyArray(tiff_stack)
+            Dim = tiff_stack.shape
+
+        except Exception as e:
+            print(f"File {mitoObject.FileName}.tif cannot be opened. Error: {str(e)}")
+            return -1
+        
+        # Exporting resampled images if required
+        if mitoObject.export_image_resampled:
+            resampled_stack = resize(tiff_stack, (Dim[0], Dim[1], Dim[2]), preserve_range=True)
+            io.imsave(mitoObject.FileName + "_resampled.tif", resampled_stack.astype(np.uint16))
+
+        if Dim[2] == 1:
+            avg_bkgrd = sample_background_intensity(tiff_stack)
+
+            print(f"2D Image Detected...")
+            print(f"\tAvg Background Intensity: {avg_bkgrd:.3f}")
+
+            sz = 7
+            # Initialize the output image with background intensity
+            Image = np.full((Dim[0], Dim[1], sz), avg_bkgrd, dtype=np.float32)
+            
+            # Generate independent Poisson noise for z < 2 or z > sz - 3
+            Image[:, :, :2] = avg_bkgrd + 0.1 * np.random.poisson(avg_bkgrd, size=(Dim[0], Dim[1], 2))
+            Image[:, :, -2:] = avg_bkgrd + 0.1 * np.random.poisson(avg_bkgrd, size=(Dim[0], Dim[1], 2))
+            
+            # Copy the 2D TIFF slice to the middle slices (2 ≤ z ≤ sz-3)
+            Image[:, :, 2:sz-2] = np.repeat(tiff_stack[:, :, np.newaxis], sz-4, axis=2)
+
+        else:
+            if mitoObject.resample > 0:
+                resample_factor = mitoObject.resample / mitoObject.dxy
+                resampled_stack = resize(tiff_stack, (Dim[0], Dim[1], int(Dim[2] * resample_factor)), preserve_range=True)
+                Image = resampled_stack
+                mitoObject.dz = mitoObject.dxy
+            else:
+                Image = tiff_stack
+
+    elif mitoObject.Type == "VTK":
+        try:
+            # Reading VTK file using PyVista
+            Image = pv.read(mitoObject.FileName + "-mitovolume.vtk")
+            setOrigin(Image, mitoObject)
+
+            Image = convertToNumpyArray(Image)
+        except Exception as e:
+            print(f"File {mitoObject.FileName}-mitovolume.vtk cannot be opened. Error: {str(e)}")
+            return -1
+    else:
+        print("Format not recognized.")
+        return -1
+
+
+    # Conversion 16-bit to 8-bit
+    Image = convert_16bit_to_8bit(Image)
+    Dim = Image.shape
+
+    if not mitoObject._binary_input:
+        # Vesselness and Divergence Calculation
+        VSSS = np.zeros_like(Image)
+        for sigma in np.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma):
+            AUX1, _, _ = get_vesselness(sigma, Image, mitoObject)
+            VSSS = np.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
+
+        # Apply Divergence Filter and Binarization
+        ImageEnhanced = get_divergence_filter(VSSS)
+        # Binary = binarize_and_convert_double_to_char(ImageEnhanced, mitoObject._div_threshold)
+
+        # Clean Boundaries, Label Components, and Fill Holes if necessary
+        ImageEnhanced = clear_image_boundaries(ImageEnhanced)
+        Volume, component_sizes, _ = label_connected_components(ImageEnhanced, _div_threshold)
+        # Iterate over the labeled volume and remove small components
+        for component_label, size in enumerate(component_sizes):  # Labels start from 1 (0 is background)
+            if size <= 5:
+                # Set all voxels of this component to 0
+                ImageEnhanced[Volume == component_label] = 0
+        
+        # BINARIZATION
+        Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
+
+        if mitoObject._improve_skeleton_quality:
+            Binary = fill_holes(Binary)
+
+        # Exporting segmented image
+        if mitoObject._export_image_binary:
+            io.imsave(mitoObject.FileName+".tif", Binary)
+            # export_binary_image(Binary, mitoObject)
+
+        # Max Projection and Surface Extraction
+        export_max_projection(Binary, mitoObject)
+        # surface = extract_surface_from_image(Binary, mitoObject._div_threshold)
+
+        # Saving the surface as PolyData
+        # surface.save(mitoObject.FileName + "_mitosurface.vtk")
+        surface = get_iso_counters(ImageEnhanced, _div_threshold)
+    else:
+        Binary = Image.deep_copy()
+        surface = get_iso_counters(Binary, 0.5)
+    
+    surface = convertToPloyData(surface)
+    scale_polydata(surface, mitoObject)
+    # savePolyData(surface, mitoObject)
+    surface.save(mitoObject.FileName + ".vtk")
+
+    #  Thinning skeleton function directly use scipy skeleton
+    skeleton = skeletonize(Binary, method="lee")
+    skeleton = convertToPloyData(skeleton)
+    
+    skeleton = skeleton.clean()
+    # For now we avoid the graph analyzer code ----------------->
+
+    scale_polydata(skeleton, mitoObject)
+
+    estimate_tubule_width(skeleton, surface, mitoObject)
+    estimate_tubule_length(skeleton)
+
+
+    if mitoObject.Type == "TIF":
+        # Load TIF file
+        image_data = pv.read(mitoObject.FileName + ".tif")
+    else:
+        # Load VTK file
+        image_data = pv.read(mitoObject.FileName + "-mitovolume.vtk")
+    
+    # Shift the origin to (0,0,0)
+    image_data.origin = (0, 0, 0)
+
+    map_image_intensity(skeleton, image_data, mitoObject)
+    write_skeleton_to_txt(skeleton, mitoObject)
+
+    get_volume_from_skeleton_length_and_width(skeleton, mitoObject)
+
+    skeleton.save(mitoObject.FileName + "_skeleton.vtk")
+
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Process MitoGraph arguments.")

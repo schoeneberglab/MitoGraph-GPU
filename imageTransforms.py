@@ -1,8 +1,9 @@
 # Implement all image transform realted functions in this file. Use pyvista, numpy and skimage
 import numpy as np
 import pyvista as pv
-from scipy.ndimage import label
+from scipy.ndimage import label, gaussian_filter
 from skimage.transform import resize
+from skimage import io
 
 def scale_polydata(polydata, mito_object):
     points = polydata.points
@@ -20,28 +21,31 @@ def poisson_gen(mu):
 
 def convert_16bit_to_8bit(image):
     # Check if the image is already 8-bit
-    if image.point_data['ImageScalars'].dtype == np.uint8:
+    # if image.point_data['ImageScalars'].dtype == np.uint8:
+    #     return image
+    if image.dtype == np.uint8:
         return image
     
     # Check if the image is 16-bit
-    if image.point_data['ImageScalars'].dtype == np.uint16:
+    # if image.point_data['ImageScalars'].dtype == np.uint16:
+    if image.dtype == np.uint16:
         print("Converting from 16-bit to 8-bit...")
 
         # Create a new image for the 8-bit result
         image8 = image.copy(deep=True)
 
         # Get the scalars (pixel values) from the 16-bit image
-        scalars_short = image.point_data['ImageScalars'] # Change the key if needed
+        # scalars_short = image.point_data['ImageScalars'] # Change the key if needed
         
         # Compute the range (min, max) of the pixel intensities
-        intensity_range = (scalars_short.min(), scalars_short.max())
+        intensity_range = (image8.min(), image8.max())
         print(f"\tOriginal intensities range: {intensity_range}")
 
         # Scale the 16-bit values to 8-bit values
-        scalars_char = ((scalars_short - intensity_range[0]) / (intensity_range[1] - intensity_range[0]) * 255.0).astype(np.uint8)
+        image8 = ((image8 - intensity_range[0]) / (intensity_range[1] - intensity_range[0]) * 255.0).astype(np.uint8)
 
         # Update the 8-bit image with the new scaled scalars
-        image8.point_data['ImageScalars'] = scalars_char
+        # image8.point_data['ImageScalars'] = scalars_char
         return image8
 
     # If the image is neither 8-bit nor 16-bit, return None
@@ -63,25 +67,26 @@ def binarize_and_convert_double_to_char(image, threshold):
     # Create a shallow copy of the input image
     image8 = image.copy()
 
-    # Extract 'ImageScalars' from the input image
-    scalars_double = image.point_data['ImageScalars']
-    N = len(scalars_double)
+    # # Extract 'ImageScalars' from the input image
+    # scalars_double = image.point_data['ImageScalars']
+    # N = len(scalars_double)
     
-    # Get the intensity range of the scalars
-    range_min, range_max = scalars_double.min(), scalars_double.max()
+    # # Get the intensity range of the scalars
+    # range_min, range_max = scalars_double.min(), scalars_double.max()
     
-    # Create an array to hold the unsigned char data
-    scalars_char = np.zeros(N, dtype=np.uint8)
+    # # Create an array to hold the unsigned char data
+    # scalars_char = np.zeros(N, dtype=np.uint8)
     
     if threshold > 0:
         # Binarization based on the threshold
-        scalars_char = np.where(scalars_double <= threshold, 0, 255).astype(np.uint8)
+        # scalars_char = np.where(scalars_double <= threshold, 0, 255).astype(np.uint8)
+        image8 = np.where(image8 <= threshold, 0, 255).astype(np.uint8)
     else:
         # Normalize and convert double to char (0-255 range)
-        scalars_char = (255 * (scalars_double - range_min) / (range_max - range_min)).astype(np.uint8)
-    
+        # scalars_char = (255 * (scalars_double - range_min) / (range_max - range_min)).astype(np.uint8)
+        image8 = (255*(image8 - image8.min()) / (image8.max() - image8.min()))
     # Set the new scalars in the image, using 'ImageScalars' name
-    image8.point_data['ImageScalars'] = scalars_char
+    # image8.point_data['ImageScalars'] = scalars_char
     
     return image8
 
@@ -95,13 +100,13 @@ def fill_holes_vectorized(image_data):
     Returns:
         pyvista.UniformGrid: The output 3D image grid with filled holes.
     """
-    dims = image_data.dimensions
+    # dims = image_data.dimensions
 
     # Extract scalar data (as a numpy array)
-    scalars = image_data.point_data['ImageScalars']
+    # scalars = image_data.point_data['ImageScalars']
     
     # Create a binary volume: 1 for holes (where scalar is 0), 0 otherwise
-    volume = np.where(scalars == 0, 1, 0)
+    volume = np.where(image_data == 0, 1, 0)
     
     # Define 6-connectivity offsets for neighbors (shift in x, y, z directions)
     structure = np.array([[[0, 0, 0], 
@@ -117,20 +122,21 @@ def fill_holes_vectorized(image_data):
                         [0, 0, 0]]])
     
     # Reshape the volume for easier handling
-    volume = volume.reshape(dims)
+    # volume = volume.reshape(dims)
 
     # Perform connected component labeling using scipy's label function
    
     labeled_volume, _ = label(volume, structure=structure)
 
     # Now, we modify only the scalar data at the points where the label indicates a filled hole
-    mask = labeled_volume < -1  # Find points where label < -1 (i.e., filled holes)
-    
+    # mask = labeled_volume < -1  # Find points where label < -1 (i.e., filled holes)
+    # Can't use -1 here need to change this
+    image_data[labeled_volume < -1] = 255
     # We only modify the points/scalars that correspond to these points in the original data
-    scalars[mask.ravel()] = 255  # Set the scalar value to 255 for points in filled holes
-
+    # scalars[mask.ravel()] = 255  # Set the scalar value to 255 for points in filled holes
+    # image_data[mask] = 255
     # Update the image data with the modified scalar values
-    image_data.point_data['ImageScalars'] = scalars
+    # image_data.point_data['ImageScalars'] = scalars
 
     return image_data
 
@@ -157,7 +163,7 @@ def get_image_derivative_discrete(image, direction):
     derivative = np.zeros_like(image)
     
     # Boundary conditions
-    if direction == 'x':
+    if direction == 'z':
         # Forward and backward differencing at boundaries
         derivative[0, :, :] = image[1, :, :] - image[0, :, :]
         derivative[-1, :, :] = image[-1, :, :] - image[-2, :, :]
@@ -171,7 +177,7 @@ def get_image_derivative_discrete(image, direction):
         # Central differencing inside the volume
         derivative[:, 1:-1, :] = (image[:, 2:, :] - image[:, :-2, :]) / 2.0
 
-    elif direction == 'z':
+    elif direction == 'x':
         # Forward and backward differencing at boundaries
         derivative[:, :, 0] = image[:, :, 1] - image[:, :, 0]
         derivative[:, :, -1] = image[:, :, -1] - image[:, :, -2]
@@ -200,16 +206,16 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     image_smoothed = gaussian_filter(image, sigma=sigma)
 
     # Step 2: Compute first-order derivatives (using get_image_derivative_discrete filter)
-    Dx = np.gradient(image_smoothed, axis=0)
+    Dx = np.gradient(image_smoothed, axis=2)
     Dy = np.gradient(image_smoothed, axis=1)
-    Dz = np.gradient(image_smoothed, axis=2)
+    Dz = np.gradient(image_smoothed, axis=0)
 
     # Step 3: Compute second-order derivatives (Hessian components)
-    Dxx = np.gradient(Dx, axis=0)
+    Dxx = np.gradient(Dx, axis=2)
     Dyy = np.gradient(Dy, axis=1)
-    Dzz = np.gradient(Dz, axis=2)
-    Dxy = np.gradient(Dy, axis=0)
-    Dxz = np.gradient(Dz, axis=0)
+    Dzz = np.gradient(Dz, axis=0)
+    Dxy = np.gradient(Dy, axis=2)
+    Dxz = np.gradient(Dz, axis=2)
     Dyz = np.gradient(Dz, axis=1)
 
     # Step 4: Create a Hessian matrix of shape (p, q, r, 3, 3)
@@ -260,17 +266,17 @@ def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
     L1, L2, L3, frobenius_norm = compute_hessian_eigenvalues_and_frobenius(image, sigma)
 
     # Step 7: Create FThresh array
-    FThresh = np.zeros((nblks, nblks, dim[2]))
+    FThresh = np.zeros((dim[0], nblks, nblks))
 
-    pad_x = nblks - dim[0] % nblks if dim[0] % nblks > 0 else 0
+    pad_x = nblks - dim[2] % nblks if dim[2] % nblks > 0 else 0
     pad_y = nblks - dim[1] % nblks if dim[1] % nblks > 0 else 0
-    padded_forbeius_norm = np.pad(frobenius_norm, ((0, pad_x), (0, pad_y), (0, 0)))
+    padded_forbeius_norm = np.pad(frobenius_norm, ((0, 0), (0, pad_y), (0, pad_x)))
 
     dims_norm = padded_forbeius_norm.shape
-    padded_forbeius_norm = padded_forbeius_norm.reshape(nblks, dims_norm[0] // nblks, nblks, dims_norm[1] // nblks, dims_norm[2])
+    padded_forbeius_norm = padded_forbeius_norm.reshape(dims_norm[0], nblks, dims_norm[1] // nblks, nblks, dims_norm[2] // nblks)
 
     # Update FThresh using Fro values
-    FThresh = np.maximum(padded_forbeius_norm, axis=(1, 3))
+    FThresh = np.maximum(padded_forbeius_norm, axis=(2, 4))
 
     # Step 9: Normalize FThresh
     FThresh = np.sqrt(FThresh)
@@ -291,11 +297,11 @@ def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
     ) / 6.0
 
     # Apply region-based thresholding
-    block_x = (nblks * np.arange(dim[0])[:, None, None] / dim[0]).astype(int)
+    block_x = (nblks * np.arange(dim[2])[:, None, None] / dim[2]).astype(int)
     block_y = (nblks * np.arange(dim[1])[None, :, None] / dim[1]).astype(int)
 
     # Convert blocks back to a linear index for L1, L2, L3
-    threshold_mask = frobneigh < FThresh[block_x, block_y, np.arange(dim[2])]
+    threshold_mask = frobneigh < FThresh[np.arange(dim[2]), block_y, block_x]
     
     L1[threshold_mask] = 0.0
     L2[threshold_mask] = 0.0
@@ -319,9 +325,9 @@ def get_vesselness(sigma, image_data, mitoObject):
 
     # Check if adaptive threshold is enabled and compute Hessian eigenvalues
     if mitoObject._adaptive_threshold:
-        L1, L2, L3 = get_hessian_eigenvalues_discrete_z_dependent_threshold(sigma, image_data, mitoObject._nblks)
+        L1, L2, L3 = compute_hessian_eigenvalues_and_frobenius_z_threshold(sigma, image_data, mitoObject._nblks)
     else:
-        L1, L2, L3 = get_hessian_eigenvalues_discrete(sigma, image_data)
+        L1, L2, L3 = compute_hessian_eigenvalues_and_frobenius(sigma, image_data)
 
     # Vectorized condition to mask where l2 < 0 and l3 < 0
     mask = (L2 < 0) & (L3 < 0)
@@ -486,3 +492,16 @@ def multiscale_vesselness(mitoObject):
     else:
         print("Format not recognized.")
         return -1
+
+    # Assuming for now we read tif file directly into numpy array
+    # // Shifting the Stack to (0,0,0) and storing the
+    # // original origin in mitoObject->
+    # double *Origin = Image -> GetOrigin();
+    # mitoObject->Ox = Origin[0];
+    # mitoObject->Oy = Origin[1];
+    # mitoObject->Oz = Origin[2];
+    # Image -> SetOrigin(0,0,0);
+
+    # Conversion 16-bit to 8-bit
+    Image = convert_16bit_to_8bit(Image)
+    Dim = Image.shape

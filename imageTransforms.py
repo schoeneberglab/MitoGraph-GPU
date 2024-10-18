@@ -4,7 +4,7 @@ import pyvista as pv
 from scipy.ndimage import label, gaussian_filter, binary_fill_holes
 from skimage.measure import marching_cubes
 from skimage.transform import resize
-from scipy.linalg import eigh
+from numpy.linalg import eigh
 from scipy.spatial import KDTree
 from skimage import io
 from mitopology.mito_object import MitoObject, Attribute
@@ -39,17 +39,17 @@ def convert_16bit_to_8bit(image):
     # Check if the image is 16-bit
     # if image.point_data['ImageScalars'].dtype == np.uint16:
     if image.dtype == np.uint16:
-        print("Converting from 16-bit to 8-bit...")
+        # print("Converting from 16-bit to 8-bit...")
 
         # Create a new image for the 8-bit result
-        image8 = image.copy(deep=True)
+        image8 = image.copy()
 
         # Get the scalars (pixel values) from the 16-bit image
         # scalars_short = image.point_data['ImageScalars'] # Change the key if needed
         
         # Compute the range (min, max) of the pixel intensities
         intensity_range = (image8.min(), image8.max())
-        print(f"\tOriginal intensities range: {intensity_range}")
+        # print(f"\tOriginal intensities range: {intensity_range}")
 
         # Scale the 16-bit values to 8-bit values
         image8 = ((image8 - intensity_range[0]) / (intensity_range[1] - intensity_range[0]) * 255.0).astype(np.uint8)
@@ -251,6 +251,7 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     """
 
     # Step 1: Apply Gaussian smoothing
+    # print("Hessian Eigne Values : ", image.shape, image.dtype)
     image_smoothed = gaussian_filter(image, sigma=sigma)
 
     # Step 2: Compute first-order derivatives (using get_image_derivative_discrete filter)
@@ -287,6 +288,7 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     # Step 6: Compute eigenvalues for each Hessian matrix
     reshaped_hessian = hessian.reshape(-1, 3, 3)
 
+    
     # Check the diagonal sums and set eigenvalues to zero if needed
     diagonal_sums = np.trace(reshaped_hessian, axis1=1, axis2=2)
     eigenvalues, _ = eigh(reshaped_hessian)
@@ -373,9 +375,9 @@ def get_vesselness(sigma, image_data, mitoObject):
 
     # Check if adaptive threshold is enabled and compute Hessian eigenvalues
     if mitoObject._adaptive_threshold:
-        L1, L2, L3 = compute_hessian_eigenvalues_and_frobenius_z_threshold(sigma, image_data, mitoObject._nblks)
+        L1, L2, L3, _, _ = compute_hessian_eigenvalues_and_frobenius_z_threshold(sigma, image_data, mitoObject._nblks)
     else:
-        L1, L2, L3 = compute_hessian_eigenvalues_and_frobenius(sigma, image_data)
+        L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius(image_data, sigma)
 
     # Vectorized condition to mask where l2 < 0 and l3 < 0
     mask = (L2 < 0) & (L3 < 0)

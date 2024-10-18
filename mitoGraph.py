@@ -37,9 +37,11 @@ def scale_polydata(polydata, mito_object):
 
 def ScanFolderForThisExtension(folder, extension):
     # Placeholder for actual implementation
-    return [f for f in os.listdir(folder) if f.endswith(extension)]
+    # return [f for f in os.listdir(folder) if f.endswith(extension)]
+    return [os.path.splitext(os.path.join(folder, f))[0] 
+            for f in os.listdir(folder) if f.endswith(extension)]
 
-def export_max_projection(image: pv.UniformGrid, file_name: str):
+def export_max_projection(image, mitoObject):
     """
     Save the max projection of a 3D image into a PNG file.
     
@@ -52,27 +54,28 @@ def export_max_projection(image: pv.UniformGrid, file_name: str):
     print("Saving Max projection...")
 
     # Get image dimensions
-    dim = image.dimensions
-    max_p = pv.UniformGrid((dim[0], dim[1], 1))
-    n = dim[0] * dim[1]
+    # dim = image.shape
+    # max_p = pv.wrap(np.zeros((dim[0], dim[1], 1)))
+    # n = dim[0] * dim[1]
 
     # Get the numpy array of the image data (assuming it's a scalar field)
-    image_array = image['ImageScalars']  # Adjust the key to match the actual scalar name in your image
+    # image_array = image['ImageScalars']  # Adjust the key to match the actual scalar name in your image
 
     # Create the array for the max projection
-    max_projection = np.zeros((dim[0], dim[1]), dtype=np.uint8)
+    # max_projection = np.zeros((dim[1], dim[0]), dtype=np.uint8)
 
     # Vectorized max projection calculation
-    max_projection = np.max(image_array.reshape(dim[0], dim[1], dim[2]), axis=2)
+    max_projection = np.max(image, axis=0)
 
     # Set the max projection data into the new grid
-    max_p.cell_data["MaxProjection"] = max_projection.flatten()
+    # max_p.cell_data["MaxProjection"] = max_projection.flatten()
 
     # Write the max projection to a PNG file
     # max_p.plot(cpos="xy")  # Optional: visualize the projection before saving
 
     # Convert the projection to an image and save as PNG
-    pv.save_texture_as_png(file_name, max_projection)
+    # pv.save_texture_as_png(file_name, max_projection)
+    io.imsave(mitoObject.FileName + ".png", max_projection)
 
     # Debug Message
     print("File Saved!")
@@ -306,7 +309,7 @@ def map_image_intensity(skeleton: pv.PolyData, image_data, nneigh: int):
         # Extract intensity values from image data
         if valid_neighbor_coords.size > 0:
             intensities[idx] = np.mean([
-                image_data.get_scalar_component_as_double(x, y, z, 0)
+                image_data.GetScalarComponentAsDouble(x, y, z, 0)
                 for x, y, z in valid_neighbor_coords
             ])
 
@@ -352,7 +355,7 @@ def multiscale_vesselness(mitoObject):
             return -1
         
         # Exporting resampled images if required
-        if mitoObject.export_image_resampled:
+        if _export_image_resampled:
             resampled_stack = resize(tiff_stack, (Dim[0], Dim[1], Dim[2]), preserve_range=True)
             io.imsave(mitoObject.FileName + "_resampled.tif", resampled_stack.astype(np.uint16))
 
@@ -374,8 +377,8 @@ def multiscale_vesselness(mitoObject):
             Image[:, :, 2:sz-2] = np.repeat(tiff_stack[:, :, np.newaxis], sz-4, axis=2)
 
         else:
-            if mitoObject.resample > 0:
-                resample_factor = mitoObject.resample / mitoObject.dxy
+            if _resample > 0:
+                resample_factor = _resample / mitoObject.dxy
                 resampled_stack = resize(tiff_stack, (int(Dim[0] * resample_factor), Dim[1], Dim[2]), preserve_range=True)
                 Image = resampled_stack
                 mitoObject.dz = mitoObject.dxy
@@ -400,6 +403,7 @@ def multiscale_vesselness(mitoObject):
     # Conversion 16-bit to 8-bit
     Image = convert_16bit_to_8bit(Image)
     Dim = Image.shape
+    print("Converted to 8 bit:", Dim)
 
     if not mitoObject._binary_input:
         # Vesselness and Divergence Calculation
@@ -424,11 +428,11 @@ def multiscale_vesselness(mitoObject):
         # BINARIZATION
         Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
 
-        if mitoObject._improve_skeleton_quality:
+        if _improve_skeleton_quality:
             Binary = fill_holes(Binary)
 
         # Exporting segmented image
-        if mitoObject._export_image_binary:
+        if _export_image_binary:
             io.imsave(mitoObject.FileName+".tif", Binary)
             # export_binary_image(Binary, mitoObject)
 
@@ -471,10 +475,10 @@ def multiscale_vesselness(mitoObject):
     # Shift the origin to (0,0,0)
     image_data.origin = (0, 0, 0)
 
-    map_image_intensity(skeleton, image_data, mitoObject)
-    write_skeleton_to_txt(skeleton, mitoObject)
+    map_image_intensity(skeleton, image_data, 6)
+    # write_skeleton_to_txt(skeleton, mitoObject)
 
-    get_volume_from_skeleton_length_and_width(skeleton, mitoObject)
+    # get_volume_from_skeleton_length_and_width(skeleton, mitoObject)
 
     skeleton.save(mitoObject.FileName + "_skeleton.vtk")
 
@@ -556,7 +560,7 @@ def main():
 
     for file in Files:
             mitoObject.attributes.clear()
-            mitoObject.FileName = Path(mitoObject.Folder, file)
+            mitoObject.FileName = file
             print("Parsing success, ", mitoObject)
             if args.checkonly:
                 export_detailed_max_projection(mitoObject)

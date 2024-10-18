@@ -1,5 +1,6 @@
 import argparse
 import os
+from pathlib import Path
 import time
 import numpy as np
 from skimage import io
@@ -33,43 +34,6 @@ def scale_polydata(polydata, mito_object):
     points[:, 1] = mito_object['_dxy'] * (points[:, 1] + mito_object['Oy'])
     points[:, 2] = mito_object['_dz'] * (points[:, 2] + mito_object['Oz'])
     polydata.points = points  # Update the points in the polydata object
-
-def sample_background_intensity(scalars, N=1000):
-    idx = np.random.randint(0, scalars.size, size=N)
-    return np.min(scalars[idx])
-
-def poisson_gen(mu):
-    return np.random.poisson(mu)
-
-def convert_16bit_to_8bit(image):
-    # Check if the image is already 8-bit
-    if image.point_data['ImageScalars'].dtype == np.uint8:
-        return image
-    
-    # Check if the image is 16-bit
-    if image.point_data['ImageScalars'].dtype == np.uint16:
-        print("Converting from 16-bit to 8-bit...")
-
-        # Create a new image for the 8-bit result
-        image8 = image.copy(deep=True)
-
-        # Get the scalars (pixel values) from the 16-bit image
-        scalars_short = image.point_data['ImageScalars'] # Change the key if needed
-        
-        # Compute the range (min, max) of the pixel intensities
-        intensity_range = (scalars_short.min(), scalars_short.max())
-        print(f"\tOriginal intensities range: {intensity_range}")
-
-        # Scale the 16-bit values to 8-bit values
-        scalars_char = ((scalars_short - intensity_range[0]) / (intensity_range[1] - intensity_range[0]) * 255.0).astype(np.uint8)
-
-        # Update the 8-bit image with the new scaled scalars
-        image8.point_data['ImageScalars'] = scalars_char
-        return image8
-
-    # If the image is neither 8-bit nor 16-bit, return None
-    else:
-        return None
 
 def ScanFolderForThisExtension(folder, extension):
     # Placeholder for actual implementation
@@ -130,9 +94,9 @@ def export_detailed_max_projection(mito_object):
     print("Saving Detailed Max projection...")
 
     # Construct file names
-    tiff_file = Path(mito_object['FileName'] + ".tif")
-    surface_file = Path(mito_object['FileName'] + "_mitosurface.vtk")
-    skeleton_file = Path(mito_object['FileName'] + "_skeleton.vtk")
+    tiff_file = Path(mito_object.FileName + ".tif")
+    surface_file = Path(mito_object.FileName + "_mitosurface.vtk")
+    skeleton_file = Path(mito_object.FileName + "_skeleton.vtk")
 
     # Read TIFF file
     try:
@@ -269,7 +233,7 @@ def export_config_file(mito_object, mitograph_version, _dxy, _dz, _rad, _div_thr
         f.write(f"{time.ctime(time.time())}\n")
 
 
-def convertToNumpyArray(image_data: pv.ImageData):
+def convertToNumpyArray(image_data):
     # Access the scalars from the ImageData
     keys = image_data.point_data.keys()
     # Check if any scalar array exists
@@ -279,21 +243,18 @@ def convertToNumpyArray(image_data: pv.ImageData):
     scalars = image_data.point_data[keys[0]]  # Replace 'Scalars' with the actual name of your scalar array
 
     # Convert to NumPy array
-    numpy_array = scalars.reshape(image_data.dimensions)  # Reshape according to the image dimensions
-
-    # Rearrange the axes to convert from (x, y, z) to (z, y, x)
-    numpy_array = np.transpose(numpy_array, (2, 1, 0))  # Change axes order
+    numpy_array = scalars.reshape(image_data.dimensions[::-1])  # Reshape according to the image dimensions
 
     return numpy_array
 
 def convertToPloyData(image):
     # Step 2: Convert the binary numpy array to a PyVista structured grid
     # Get the indices of the non-zero elements (i.e., where the binary image is True)
-    z_indices, y_indices, x_indices = np.nonzero(image)
+    pvUniformGrid = pv.wrap(image.transpose(2, 1, 0))
 
     # Create a points array from the indices (z, y, x) format
-    points = np.vstack((z_indices, y_indices, x_indices)).T
-    return pv.PolyData(points)
+    # points = np.vstack((z_indices, y_indices, x_indices)).T
+    return pvUniformGrid.extract_surface()
 
 def scale_polydata(poly_data, mitoObject):
     points = poly_data.points
@@ -311,7 +272,7 @@ def setOrigin(image_data, mitoObject):
     # Shift the points to the new origin (0,0,0)
     image_data.origin = (0.0, 0.0, 0.0)
 
-def map_image_intensity(skeleton: pv.PolyData, image_data: pv.ImageData, nneigh: int):
+def map_image_intensity(skeleton: pv.PolyData, image_data, nneigh: int):
     # Get image dimensions
     dim = image_data.dimensions
 
@@ -325,7 +286,7 @@ def map_image_intensity(skeleton: pv.PolyData, image_data: pv.ImageData, nneigh:
 
     # Neighbors offset arrays (assuming they are defined similarly to the original code)
     # ssdx_sort, ssdy_sort, and ssdz_sort should be defined as 1D NumPy arrays
-    offsets = np.array(list(zip(ssdx_sort, ssdy_sort, ssdz_sort)))
+    offsets = np.array(list(zip(ssdx_sort[:nneigh], ssdy_sort[:nneigh], ssdz_sort[:nneigh])))
 
     # Calculate intensity for each point in the skeleton
     for idx, (x, y, z) in enumerate(rounded_points):
@@ -395,7 +356,7 @@ def multiscale_vesselness(mitoObject):
             resampled_stack = resize(tiff_stack, (Dim[0], Dim[1], Dim[2]), preserve_range=True)
             io.imsave(mitoObject.FileName + "_resampled.tif", resampled_stack.astype(np.uint16))
 
-        if Dim[2] == 1:
+        if Dim[0] == 1:
             avg_bkgrd = sample_background_intensity(tiff_stack)
 
             print(f"2D Image Detected...")
@@ -406,8 +367,8 @@ def multiscale_vesselness(mitoObject):
             Image = np.full((Dim[0], Dim[1], sz), avg_bkgrd, dtype=np.float32)
             
             # Generate independent Poisson noise for z < 2 or z > sz - 3
-            Image[:, :, :2] = avg_bkgrd + 0.1 * np.random.poisson(avg_bkgrd, size=(Dim[0], Dim[1], 2))
-            Image[:, :, -2:] = avg_bkgrd + 0.1 * np.random.poisson(avg_bkgrd, size=(Dim[0], Dim[1], 2))
+            Image[:2, :, :] = avg_bkgrd + 0.1 * np.random.poisson(avg_bkgrd, size=(Dim[0], Dim[1], 2))
+            Image[-2:, :, :] = avg_bkgrd + 0.1 * np.random.poisson(avg_bkgrd, size=(Dim[0], Dim[1], 2))
             
             # Copy the 2D TIFF slice to the middle slices (2 ≤ z ≤ sz-3)
             Image[:, :, 2:sz-2] = np.repeat(tiff_stack[:, :, np.newaxis], sz-4, axis=2)
@@ -415,7 +376,7 @@ def multiscale_vesselness(mitoObject):
         else:
             if mitoObject.resample > 0:
                 resample_factor = mitoObject.resample / mitoObject.dxy
-                resampled_stack = resize(tiff_stack, (Dim[0], Dim[1], int(Dim[2] * resample_factor)), preserve_range=True)
+                resampled_stack = resize(tiff_stack, (int(Dim[0] * resample_factor), Dim[1], Dim[2]), preserve_range=True)
                 Image = resampled_stack
                 mitoObject.dz = mitoObject.dxy
             else:
@@ -477,12 +438,12 @@ def multiscale_vesselness(mitoObject):
 
         # Saving the surface as PolyData
         # surface.save(mitoObject.FileName + "_mitosurface.vtk")
-        surface = get_iso_counters(ImageEnhanced, _div_threshold)
+        surface = get_iso_counters(convertToPloyData(ImageEnhanced), _div_threshold)
     else:
         Binary = Image.deep_copy()
-        surface = get_iso_counters(Binary, 0.5)
+        surface = get_iso_counters(convertToPloyData(Binary), 0.5)
     
-    surface = convertToPloyData(surface)
+    # surface = convertToPloyData(surface)
     scale_polydata(surface, mitoObject)
     # savePolyData(surface, mitoObject)
     surface.save(mitoObject.FileName + ".vtk")
@@ -534,9 +495,9 @@ def parse_arguments():
     parser.add_argument("-graph_off", action="store_false", help="Disable graph export", default=_export_graph_files)
     parser.add_argument("-labels_off", action="store_false", help="Disable node labels export", default=_export_nodes_label)
     parser.add_argument("-checkonly", action="store_true", help="Only check without full processing", default=_checkonly)
-    parser.add_argument("-precision_off", action="store_false", help="Disable precision skeleton quality", default=_improve_skeleton_quality)
-    parser.add_argument("-export_image_resampled", action="store_true", help="Export resampled image", default=_export_image_resampled)
-    parser.add_argument("-export_image_binary", action="store_true", help="Export binary image", default=_export_image_binary)
+    parser.add_argument("-_improve_skeleton_quality", action="store_false", help="Disable precision skeleton quality", default=_improve_skeleton_quality)
+    parser.add_argument("-_export_image_resampled", action="store_true", help="Export resampled image", default=_export_image_resampled)
+    parser.add_argument("-_export_image_binary", action="store_true", help="Export binary image", default=_export_image_binary)
     parser.add_argument("-binary", action="store_true", help="Use binary input")
     parser.add_argument("-resample", type=float, default=_resample, help="Resample value")
     parser.add_argument("-analyze", action="store_true", help="Analyze flag")
@@ -568,11 +529,11 @@ def main():
     _rad = args.rad
     _dxy = args.xy
     _dz = args.z
-    _export_graph_files = args._export_graph_files
+    _export_graph_files = args.graph_off
     _export_image_binary = args._export_image_binary
     _export_image_resampled = args._export_image_resampled
-    _scale_polydata_before_save = args._scale_polydata_before_save
-    _export_nodes_label = args._export_nodes_label
+    _scale_polydata_before_save = args.scale_off
+    _export_nodes_label = args.labels_off
     _div_threshold = args.threshold
     _checkonly = args.checkonly
     _resample = args.resample
@@ -595,14 +556,14 @@ def main():
 
     for file in Files:
             mitoObject.attributes.clear()
-            mitoObject.FileName = file
-
+            mitoObject.FileName = Path(mitoObject.Folder, file)
+            print("Parsing success, ", mitoObject)
             if args.checkonly:
                 export_detailed_max_projection(mitoObject)
             else:
                 multiscale_vesselness(mitoObject)
-                dump_results(mitoObject)
-                export_config_file(mitoObject)
+                # dump_results(mitoObject)
+                # export_config_file(mitoObject)
 
             if mitoObject._analyze:
                 pass

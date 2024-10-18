@@ -409,102 +409,80 @@ def get_vesselness(sigma, image_data, mitoObject):
 
 # Optimise it later
 def get_divergence_filter(Scalars, s=2):
-    Dim = Scalars.shape
-    Div = np.zeros_like(Scalars)
+    # Dim = Scalars.shape
+    # Div = np.zeros_like(Scalars)
 
-    Dx = np.array([1,-1,0,0,0,0])
-    Dy = np.array([0,0,1,-1,0,0])
-    Dz = np.array([0,0,0,0,1,-1])
-    MI = np.array([[1,0,0], [0,1,0], [0,0,1]])
+    # Dx = np.array([1,-1,0,0,0,0])
+    # Dy = np.array([0,0,1,-1,0,0])
+    # Dz = np.array([0,0,0,0,1,-1])
+    # MI = np.array([[1,0,0], [0,1,0], [0,0,1]])
     
-    for z in range(s+1, Dim[2]-s-1):
-        for y in range(s+1, Dim[1]-s-1):
-            for x in range(s+1, Dim[0]-s-1):
-                if Scalars[x, y, z] != 0:
-                    V = np.zeros((6, 3))
-                    for i in range(6):
-                        for j in range(3):
-                            pos_id = (x+s*Dx[i]+MI[j][0], y+s*Dy[i]+MI[j][1], z+s*Dz[i]+MI[j][2])
-                            neg_id = (x+s*Dx[i]-MI[j][0], y+s*Dy[i]-MI[j][1], z+s*Dz[i]-MI[j][2])
-                            V[i, j] = Scalars[pos_id] - Scalars[neg_id]
+    # for z in range(s+1, Dim[2]-s-1):
+    #     for y in range(s+1, Dim[1]-s-1):
+    #         for x in range(s+1, Dim[0]-s-1):
+    #             if Scalars[x, y, z] != 0:
+    #                 V = np.zeros((6, 3))
+    #                 for i in range(6):
+    #                     for j in range(3):
+    #                         pos_id = (x+s*Dx[i]+MI[j][0], y+s*Dy[i]+MI[j][1], z+s*Dz[i]+MI[j][2])
+    #                         neg_id = (x+s*Dx[i]-MI[j][0], y+s*Dy[i]-MI[j][1], z+s*Dz[i]-MI[j][2])
+    #                         V[i, j] = Scalars[pos_id] - Scalars[neg_id]
                         
-                        # Normalize vector V[i]
-                        norm = np.sqrt(V[i, 0]**2 + V[i, 1]**2 + V[i, 2]**2)
-                        if norm != 0:
-                            V[i] /= norm
+    #                     # Normalize vector V[i]
+    #                     norm = np.sqrt(V[i, 0]**2 + V[i, 1]**2 + V[i, 2]**2)
+    #                     if norm != 0:
+    #                         V[i] /= norm
                     
-                    # Divergence calculation
-                    v = (V[0, 0] - V[1, 0]) + (V[2, 1] - V[3, 1]) + (V[4, 2] - V[5, 2])
-                    v = -v / 6.0 if v < 0 else 0.0
+    #                 # Divergence calculation
+    #                 v = (V[0, 0] - V[1, 0]) + (V[2, 1] - V[3, 1]) + (V[4, 2] - V[5, 2])
+    #                 v = -v / 6.0 if v < 0 else 0.0
                     
-                    Div[x, y, z] = v
+    #                 Div[x, y, z] = v
+    # Step 2: Compute gradients using np.gradient
+    grad = np.gradient(Scalars)  # grad is a list of arrays: [grad_x, grad_y, grad_z]
+    grad_x, grad_y, grad_z = grad
+
+    # Step 3: Normalize the gradients
+    magnitude = np.sqrt(grad_x**2 + grad_y**2 + grad_z**2)
+    magnitude[magnitude == 0] = 1e-10  # Avoid division by zero
+    norm_grad_x = grad_x / magnitude
+    norm_grad_y = grad_y / magnitude
+    norm_grad_z = grad_z / magnitude
+
+    # Step 4: Compute divergence using np.gradient
+    div_x = np.gradient(norm_grad_x)[0]  # Divergence in x
+    div_y = np.gradient(norm_grad_y)[1]  # Divergence in y
+    div_z = np.gradient(norm_grad_z)[2]  # Divergence in z
+    divergence = div_x + div_y + div_z
+
+    # Step 5: Post-process divergence
+    divergence[divergence > 0] = 0  # Set positive values to zero
+    divergence = -1 * divergence / 6.0 # Scale values from [2d, 0] to [0, 2d]
     
-    return Div
-
-def estimate_tubule_width(skeleton: pv.PolyData, surface: pv.PolyData, mito_object: dict, n=3):
-    """
-    Estimate the width of tubules by calculating the average distance between skeleton points 
-    and their nearest neighbors on the surface mesh.
-    
-    Parameters:
-    skeleton (pyvista.PolyData): The skeleton representation of the tubules.
-    surface (pyvista.PolyData): The surface mesh of the object.
-    mito_object (dict): The mitoObject equivalent, where width attributes will be stored.
-    n (int): Number of closest surface points to consider for width calculation (default is 3).
-    
-    Returns:
-    None. The result will be added to the skeleton as a scalar field and to the mito_object dictionary.
-    """
-
-    # Get number of points in the skeleton
-    N = skeleton.n_points
-
-    # Extract skeleton points as numpy array
-    skeleton_points = skeleton.points
-
-    # Extract surface points as numpy array and build KDTree for efficient nearest neighbor search
-    surface_points = surface.points
-    tree = KDTree(surface_points)
-
-    # Find the n closest surface points for all skeleton points at once
-    dists, idxs = tree.query(skeleton_points, k=n)
-
-    # Calculate widths based on distances
-    # Width = 2 * mean(distances to closest points)
-    widths = 2.0 * np.mean(dists, axis=1)
-
-    # Add the widths as a scalar field to the skeleton
-    skeleton['Width'] = widths
-
-    # Calculate average width and standard deviation
-    average_width = np.mean(widths)
-    stddev_width = np.std(widths)
-
-    # Add these as attributes to mito_object
-    mito_object.attributes.append(Attribute(name="Average width (um)", value=average_width))
-    mito_object.attributes.append(Attribute(name="Std width (um)", value=stddev_width))
-
-    return skeleton
+    return divergence
 
 
-def get_iso_counters(image, threshold):
+def get_iso_counters(mesh, threshold):
 
-    # Step 2: Extract isosurface (contours) using marching cubes
-    verts, faces, normals, values = marching_cubes(image, level=threshold)
-    # Step 3: Round the vertices to the nearest integer and ensure they're within the bounds
-    verts_rounded = np.round(verts).astype(int)
+    # # Step 2: Extract isosurface (contours) using marching cubes
+    # verts, faces, normals, values = marching_cubes(image, level=threshold)
+    # # Step 3: Round the vertices to the nearest integer and ensure they're within the bounds
+    # verts_rounded = np.round(verts).astype(int)
 
-    # Step 4: Clip the rounded vertices to ensure they stay within the grid bounds
-    # This step is important if some vertices are outside the bounds of the image due to rounding
-    output_shape = image.shape
-    verts_clipped = np.clip(verts_rounded, 0, np.array(output_shape) - 1)
+    # # Step 4: Clip the rounded vertices to ensure they stay within the grid bounds
+    # # This step is important if some vertices are outside the bounds of the image due to rounding
+    # output_shape = image.shape
+    # verts_clipped = np.clip(verts_rounded, 0, np.array(output_shape) - 1)
 
-    # Step 5: Create a binary 3D grid for storing the isosurface using vectorized operations
-    iso_surface_binary = np.zeros(output_shape, dtype=np.uint8)
+    # # Step 5: Create a binary 3D grid for storing the isosurface using vectorized operations
+    # iso_surface_binary = np.zeros(output_shape, dtype=np.uint8)
 
-    # Use numpy's advanced indexing to set the vertices in the binary grid to True
-    iso_surface_binary[verts_clipped[:, 0], verts_clipped[:, 1], verts_clipped[:, 2]] = 255
-    return iso_surface_binary
+    # # Use numpy's advanced indexing to set the vertices in the binary grid to True
+    # iso_surface_binary[verts_clipped[:, 0], verts_clipped[:, 1], verts_clipped[:, 2]] = 255
+    # return iso_surface_binary
+    return mesh.contour([threshold])
+
+
 
 
 # /* ================================================================

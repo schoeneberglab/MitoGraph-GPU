@@ -8,6 +8,8 @@ from numpy.linalg import eigh
 from scipy.spatial import KDTree
 from skimage import io
 from mitopology.mito_object import MitoObject, Attribute
+import time
+import torch
 
 def scale_polydata(polydata, mito_object):
     points = polydata.points
@@ -249,7 +251,7 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     - L1, L2, L3: Eigenvalues of the Hessian matrix at each point in the image (3D arrays)
     - frobenius_norm: Frobenius norm of the Hessian matrix at each point (3D array)
     """
-
+    
     # Step 1: Apply Gaussian smoothing
     # print("Hessian Eigne Values : ", image.shape, image.dtype)
     image_smoothed = gaussian_filter(image, sigma=sigma)
@@ -266,7 +268,8 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     Dxy = np.gradient(Dy, axis=2)
     Dxz = np.gradient(Dz, axis=2)
     Dyz = np.gradient(Dz, axis=1)
-
+    
+    start_time = time.time()
     # Step 4: Create a Hessian matrix of shape (p, q, r, 3, 3)
     p, q, r = image.shape
     hessian = np.zeros((p, q, r, 3, 3))
@@ -285,36 +288,87 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     # Step 5: Compute Frobenius norm of the Hessian matrix at each point
     frobenius_norm = np.sqrt(np.sum(hessian**2, axis=(-2, -1)))
 
+
+    # print("Hessian after gradients Time taken for 1 sigma: .......", (time.time() - start_time) * 1000)
+    
+    
     # Step 6: Compute eigenvalues for each Hessian matrix
-    reshaped_hessian = hessian.reshape(-1, 3, 3)
-
+    # # reshaped_hessian = hessian.reshape(-1, 3, 3)
+    # # Check the diagonal sums and set eigenvalues to zero if needed
+    # diagonal_sums = np.trace(reshaped_hessian, axis1=1, axis2=2)
+    # eigenvalues, _ = eigh(reshaped_hessian)
+    # eigenvalues[diagonal_sums >= 0] = 0
+    # eigenvalues = eigenvalues.reshape(p, q, r, 3)
     
-    # Check the diagonal sums and set eigenvalues to zero if needed
-    diagonal_sums = np.trace(reshaped_hessian, axis1=1, axis2=2)
-    eigenvalues, _ = eigh(reshaped_hessian)
-    eigenvalues[diagonal_sums >= 0] = 0
-    eigenvalues = eigenvalues.reshape(p, q, r, 3)
     
+    start_time = time.time()
+    # Step 1: Calculate diagonal sums for each 3x3 matrix in the reshaped Hessian
+    diagonal_sums = np.einsum('...ii->...', hessian)
 
+    # Step 2: Create a mask where diagonal sums are negative
+    mask = diagonal_sums < 0
+    
+    # Step 3: Preallocate space for eigenvalues (shape: (p, q, r, 3))
+    eigenvalues = np.zeros((p, q, r, 3))
+    
+    # Step 4: Only compute eigenvalues where diagonal sums are negative
+    # Flatten the Hessian for easier manipulation of selected matrices
+    reshaped_hessian_flat = hessian.reshape(-1, 3, 3)
+    mask_flat = mask.flatten()
+    
+    # Apply mask to get only relevant matrices for eigenvalue computation
+    hessian_submatrices = reshaped_hessian_flat[mask_flat]
+
+    # Step 5: Compute eigenvalues for those matrices where diagonal sum is negative
+    # if hessian_submatrices.size > 0:
+    
+    computed_eigenvalues, _ = eigh(hessian_submatrices)
+    eigenvalues[mask] = computed_eigenvalues
+
+    # start_time = time.time()
+
+    # # Convert Hessian to PyTorch tensor
+    # reshaped_hessian_torch = torch.tensor(hessian)
+    
+    # # Step 1: Calculate diagonal sums
+    # diagonal_sums = reshaped_hessian_torch.diagonal(dim1=-2, dim2=-1).sum(-1)
+    
+    # # Step 2: Create a mask
+    # mask = diagonal_sums < 0
+
+    # # Step 3: Compute eigenvalues for all matrices
+    # eigenvalues = torch.linalg.eigh(reshaped_hessian_torch).eigenvalues
+    
+    # # Step 4: Set eigenvalues to zero where diagonal sums are non-negative
+    # eigenvalues[~mask] = 0
+    
+    # # return eigenvalues.numpy()
+    # eigenvalues = eigenvalues.numpy()
+    print("Eigen Value Time taken befor sort for 1 sigma: .......", (time.time() - start_time) * 1000)
+
+    start_time = time.time()
     # Step 7: Sort eigenvalues at each point (L1 <= L2 <= L3)
     eigenvalues.sort(axis=-1)
+    print("Eigen Value Time taken for sort for 1 sigma: .......", (time.time() - start_time) * 1000)
+    start_time = time.time()
     L1, L2, L3 = eigenvalues[..., 0], eigenvalues[..., 1], eigenvalues[..., 2]
-
+    
     # Step 8: Apply Frobenius norm threshold to the eigenvalues
     frob_thresh = np.sqrt(frobenius_norm.max())
     mask = frobenius_norm < frob_thresh
     L1[mask] = 0.0
     L2[mask] = 0.0
     L3[mask] = 0.0
+    print("Eigen Value Time taken after sort for 1 sigma: .......", (time.time() - start_time) * 1000)
 
     return L1, L2, L3, frobenius_norm
 
 
 def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
-
+    # start_time = time.time()
     dim = image.shape
     L1, L2, L3, frobenius_norm = compute_hessian_eigenvalues_and_frobenius(image, sigma)
-
+    # print("Hessian Eigen Value Time taken for 1 sigma: .......", (time.time() - start_time) * 1000)
     # Step 7: Create FThresh array
     FThresh = np.zeros((dim[0], nblks, nblks))
 
@@ -372,13 +426,15 @@ def get_vesselness(sigma, image_data, mitoObject):
     std = 2 * c * c
     rbd = 2 * beta * beta
     rad = 2 * alpha * alpha
-
+    
     # Check if adaptive threshold is enabled and compute Hessian eigenvalues
     if mitoObject._adaptive_threshold:
         L1, L2, L3, _, _ = compute_hessian_eigenvalues_and_frobenius_z_threshold(sigma, image_data, mitoObject._nblks)
     else:
         L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius(image_data, sigma)
+    
 
+    start_time = time.time()
     # Vectorized condition to mask where l2 < 0 and l3 < 0
     mask = (L2 < 0) & (L3 < 0)
 
@@ -401,7 +457,7 @@ def get_vesselness(sigma, image_data, mitoObject):
 
     # Store vesselness values in the masked region
     vesselness[mask] = ft_new
-
+    # print("Remaining vesselnes Time taken for 1 sigma: .......", (time.time() - start_time) * 1000)
     return vesselness, L2, L3
 
 

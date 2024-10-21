@@ -7,6 +7,7 @@ from skimage import io
 from skimage.morphology import skeletonize
 from mitopology.mito_object import MitoObject
 from imageTransforms import *
+from tqdm import tqdm
 
 # Constants and global defaults
 MITOGRAPH_VERSION = "v0.1"
@@ -341,6 +342,7 @@ def multiscale_vesselness(mitoObject):
     Image = None
     Dim = None
 
+    start_time = time.time()
     if mitoObject.Type == "TIF":
         # Loading multi-paged TIFF file using scikit-image
         try:
@@ -399,24 +401,28 @@ def multiscale_vesselness(mitoObject):
         print("Format not recognized.")
         return -1
 
-
+    print("Reading the image Time taken ...........:", (time.time() - start_time) * 1000)
     # Conversion 16-bit to 8-bit
     Image = convert_16bit_to_8bit(Image)
     Dim = Image.shape
     print("Converted to 8 bit:", Dim)
 
+    
     if not mitoObject._binary_input:
+        start_time = time.time()
         # Vesselness and Divergence Calculation
         VSSS = np.zeros_like(Image)
+        print(np.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma))
         for sigma in np.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma):
             AUX1, _, _ = get_vesselness(sigma, Image, mitoObject)
             VSSS = np.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
-
+        print("VSSS Calculation time : .......", (time.time() - start_time) * 1000)
         # Apply Divergence Filter and Binarization
         ImageEnhanced = get_divergence_filter(VSSS)
         # Binary = binarize_and_convert_double_to_char(ImageEnhanced, mitoObject._div_threshold)
 
         # Clean Boundaries, Label Components, and Fill Holes if necessary
+        start_time = time.time()
         ImageEnhanced = clear_image_boundaries(ImageEnhanced)
         Volume, component_sizes, _ = label_connected_components(ImageEnhanced, _div_threshold)
         # Iterate over the labeled volume and remove small components
@@ -424,7 +430,7 @@ def multiscale_vesselness(mitoObject):
             if size <= 5:
                 # Set all voxels of this component to 0
                 ImageEnhanced[Volume == component_label] = 0
-        
+        print("Label Components Time taken : .......", (time.time() - start_time) * 1000)
         # BINARIZATION
         Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
 
@@ -439,7 +445,7 @@ def multiscale_vesselness(mitoObject):
         # Max Projection and Surface Extraction
         export_max_projection(Binary, mitoObject)
         # surface = extract_surface_from_image(Binary, mitoObject._div_threshold)
-
+        print("Converting to binary Time taken ...........:", (time.time() - start_time) * 1000)
         # Saving the surface as PolyData
         # surface.save(mitoObject.FileName + "_mitosurface.vtk")
         surface = get_iso_counters(convertToPloyData(ImageEnhanced), _div_threshold)
@@ -447,23 +453,23 @@ def multiscale_vesselness(mitoObject):
         Binary = Image.deep_copy()
         surface = get_iso_counters(convertToPloyData(Binary), 0.5)
     
+    
     # surface = convertToPloyData(surface)
     scale_polydata(surface, mitoObject)
     # savePolyData(surface, mitoObject)
     surface.save(mitoObject.FileName + ".vtk")
-
     #  Thinning skeleton function directly use scipy skeleton
     skeleton = skeletonize(Binary, method="lee")
     skeleton = convertToPloyData(skeleton)
     
     skeleton = skeleton.clean()
     # For now we avoid the graph analyzer code ----------------->
-
+    start_time = time.time()
     scale_polydata(skeleton, mitoObject)
 
     estimate_tubule_width(skeleton, surface, mitoObject)
     estimate_tubule_length(skeleton)
-
+    print("Estimating Length Time taken ...........:", (time.time() - start_time) * 1000)
 
     if mitoObject.Type == "TIF":
         # Load TIF file
@@ -558,7 +564,7 @@ def main():
     print(f"{len(Files)} files found. MitoGraph is running...")
 
 
-    for file in Files:
+    for file in tqdm(Files):
             mitoObject.attributes.clear()
             mitoObject.FileName = file
             print("Parsing success, ", mitoObject)

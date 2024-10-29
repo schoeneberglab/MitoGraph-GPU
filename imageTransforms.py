@@ -136,7 +136,7 @@ def label_connected_components(image_data, threshold, connectivity=6):
     component_sizes = np.bincount(labeled_volume.ravel())
     
     # Return labeled volume, component sizes (ignoring size for label 0), and number of components
-    return labeled_volume, component_sizes[1:], num_components
+    return labeled_volume, component_sizes, num_components
 
 def fill_holes(image_data):
     """
@@ -254,7 +254,7 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     
     # Step 1: Apply Gaussian smoothing
     # print("Hessian Eigne Values : ", image.shape, image.dtype)
-    image_smoothed = gaussian_filter(image, sigma=sigma)
+    image_smoothed = gaussian_filter(image, sigma=sigma, radius=int(10*sigma))
 
     # Step 2: Compute first-order derivatives (using get_image_derivative_discrete filter)
     Dx = np.gradient(image_smoothed, axis=2)
@@ -288,21 +288,6 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     # Step 5: Compute Frobenius norm of the Hessian matrix at each point
     frobenius_norm = np.sqrt(np.sum(hessian**2, axis=(-2, -1)))
 
-
-    # print("Hessian after gradients Time taken for 1 sigma: .......", (time.time() - start_time) * 1000)
-    
-    
-    # Step 6: Compute eigenvalues for each Hessian matrix
-    # # reshaped_hessian = hessian.reshape(-1, 3, 3)
-    # # Check the diagonal sums and set eigenvalues to zero if needed
-    # diagonal_sums = np.trace(reshaped_hessian, axis1=1, axis2=2)
-    # eigenvalues, _ = eigh(reshaped_hessian)
-    # eigenvalues[diagonal_sums >= 0] = 0
-    # eigenvalues = eigenvalues.reshape(p, q, r, 3)
-    
-    
-    start_time = time.time()
-    # Step 1: Calculate diagonal sums for each 3x3 matrix in the reshaped Hessian
     diagonal_sums = np.einsum('...ii->...', hessian)
 
     # Step 2: Create a mask where diagonal sums are negative
@@ -318,39 +303,17 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     
     # Apply mask to get only relevant matrices for eigenvalue computation
     hessian_submatrices = reshaped_hessian_flat[mask_flat]
-
-    # Step 5: Compute eigenvalues for those matrices where diagonal sum is negative
-    # if hessian_submatrices.size > 0:
     
     computed_eigenvalues, _ = eigh(hessian_submatrices)
     eigenvalues[mask] = computed_eigenvalues
 
-    # start_time = time.time()
-
-    # # Convert Hessian to PyTorch tensor
-    # reshaped_hessian_torch = torch.tensor(hessian)
-    
-    # # Step 1: Calculate diagonal sums
-    # diagonal_sums = reshaped_hessian_torch.diagonal(dim1=-2, dim2=-1).sum(-1)
-    
-    # # Step 2: Create a mask
-    # mask = diagonal_sums < 0
-
-    # # Step 3: Compute eigenvalues for all matrices
-    # eigenvalues = torch.linalg.eigh(reshaped_hessian_torch).eigenvalues
-    
-    # # Step 4: Set eigenvalues to zero where diagonal sums are non-negative
-    # eigenvalues[~mask] = 0
-    
-    # # return eigenvalues.numpy()
-    # eigenvalues = eigenvalues.numpy()
-    print("Eigen Value Time taken befor sort for 1 sigma: .......", (time.time() - start_time) * 1000)
-
-    start_time = time.time()
-    # Step 7: Sort eigenvalues at each point (L1 <= L2 <= L3)
-    eigenvalues.sort(axis=-1)
-    print("Eigen Value Time taken for sort for 1 sigma: .......", (time.time() - start_time) * 1000)
-    start_time = time.time()
+    eigenvalues = np.take_along_axis(
+                    eigenvalues,
+                    np.abs(eigenvalues).argsort(axis=-1),
+                    axis=-1
+                )
+    is_tie = np.logical_and(np.round(np.abs(eigenvalues[..., 0]), 6) == np.round(np.abs(eigenvalues[..., 1]), 6), eigenvalues[..., 0] < 0)
+    eigenvalues[..., [0, 1]] = np.where(is_tie[..., None], eigenvalues[..., [1, 0]], eigenvalues[..., [0, 1]])
     L1, L2, L3 = eigenvalues[..., 0], eigenvalues[..., 1], eigenvalues[..., 2]
     
     # Step 8: Apply Frobenius norm threshold to the eigenvalues
@@ -359,7 +322,6 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     L1[mask] = 0.0
     L2[mask] = 0.0
     L3[mask] = 0.0
-    print("Eigen Value Time taken after sort for 1 sigma: .......", (time.time() - start_time) * 1000)
 
     return L1, L2, L3, frobenius_norm
 
@@ -433,8 +395,6 @@ def get_vesselness(sigma, image_data, mitoObject):
     else:
         L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius(image_data, sigma)
     
-
-    start_time = time.time()
     # Vectorized condition to mask where l2 < 0 and l3 < 0
     mask = (L2 < 0) & (L3 < 0)
 
@@ -467,58 +427,29 @@ def get_vesselness(sigma, image_data, mitoObject):
 
 # Optimise it later
 def get_divergence_filter(Scalars, s=2):
-    # Dim = Scalars.shape
-    # Div = np.zeros_like(Scalars)
+    p, q, r = Scalars.shape
+    V = np.zeros((p, q, r, 6, 3), dtype="float")
+    V[..., 0, :] = np.stack(np.gradient(np.roll(Scalars, shift=-s, axis=0)), axis=-1)
+    V[..., 1, :] = np.stack(np.gradient(np.roll(Scalars, shift=s, axis=0)), axis=-1)
+    V[..., 2, :] = np.stack(np.gradient(np.roll(Scalars, shift=-s, axis=1)), axis=-1)
+    V[..., 3, :] = np.stack(np.gradient(np.roll(Scalars, shift=s, axis=1)), axis=-1)
+    V[..., 4, :] = np.stack(np.gradient(np.roll(Scalars, shift=-s, axis=2)), axis=-1)
+    V[..., 5, :] = np.stack(np.gradient(np.roll(Scalars, shift=s, axis=2)), axis=-1)
 
-    # Dx = np.array([1,-1,0,0,0,0])
-    # Dy = np.array([0,0,1,-1,0,0])
-    # Dz = np.array([0,0,0,0,1,-1])
-    # MI = np.array([[1,0,0], [0,1,0], [0,0,1]])
-    
-    # for z in range(s+1, Dim[2]-s-1):
-    #     for y in range(s+1, Dim[1]-s-1):
-    #         for x in range(s+1, Dim[0]-s-1):
-    #             if Scalars[x, y, z] != 0:
-    #                 V = np.zeros((6, 3))
-    #                 for i in range(6):
-    #                     for j in range(3):
-    #                         pos_id = (x+s*Dx[i]+MI[j][0], y+s*Dy[i]+MI[j][1], z+s*Dz[i]+MI[j][2])
-    #                         neg_id = (x+s*Dx[i]-MI[j][0], y+s*Dy[i]-MI[j][1], z+s*Dz[i]-MI[j][2])
-    #                         V[i, j] = Scalars[pos_id] - Scalars[neg_id]
-                        
-    #                     # Normalize vector V[i]
-    #                     norm = np.sqrt(V[i, 0]**2 + V[i, 1]**2 + V[i, 2]**2)
-    #                     if norm != 0:
-    #                         V[i] /= norm
-                    
-    #                 # Divergence calculation
-    #                 v = (V[0, 0] - V[1, 0]) + (V[2, 1] - V[3, 1]) + (V[4, 2] - V[5, 2])
-    #                 v = -v / 6.0 if v < 0 else 0.0
-                    
-    #                 Div[x, y, z] = v
-    # Step 2: Compute gradients using np.gradient
-    grad = np.gradient(Scalars)  # grad is a list of arrays: [grad_x, grad_y, grad_z]
-    grad_x, grad_y, grad_z = grad
-
-    # Step 3: Normalize the gradients
-    magnitude = np.sqrt(grad_x**2 + grad_y**2 + grad_z**2)
+    magnitude = np.linalg.norm(V, axis=-1, keepdims=True)
     magnitude[magnitude == 0] = 1e-10  # Avoid division by zero
-    norm_grad_x = grad_x / magnitude
-    norm_grad_y = grad_y / magnitude
-    norm_grad_z = grad_z / magnitude
+    V = V / magnitude
 
-    # Step 4: Compute divergence using np.gradient
-    div_x = np.gradient(norm_grad_x)[0]  # Divergence in x
-    div_y = np.gradient(norm_grad_y)[1]  # Divergence in y
-    div_z = np.gradient(norm_grad_z)[2]  # Divergence in z
-    divergence = div_x + div_y + div_z
+    divergence = np.zeros_like(Scalars)
+    divergence[s+1:-s-1, s+1:-s-1, s+1:-s-1] = (V[s+1:-s-1, s+1:-s-1, s+1:-s-1, 0, 0] - V[s+1:-s-1, s+1:-s-1, s+1:-s-1, 1, 0]) +\
+                                                (V[s+1:-s-1, s+1:-s-1, s+1:-s-1, 2, 1] - V[s+1:-s-1, s+1:-s-1, s+1:-s-1, 3, 1]) +\
+                                                 (V[s+1:-s-1, s+1:-s-1, s+1:-s-1, 4, 2] - V[s+1:-s-1, s+1:-s-1, s+1:-s-1, 5, 2])
 
-    # Step 5: Post-process divergence
-    divergence[divergence > 0] = 0  # Set positive values to zero
-    divergence = -1 * divergence / 6.0 # Scale values from [2d, 0] to [0, 2d]
-    
+    mask = np.logical_or(divergence >= 0, Scalars == 0 )
+    divergence[mask] = 0
+    divergence = -1 * divergence / 6.0
+
     return divergence
-
 
 def get_iso_counters(mesh, threshold):
 

@@ -249,7 +249,7 @@ def convertToNumpyArray(image_data):
     # Convert to NumPy array
     numpy_array = scalars.reshape(image_data.dimensions[::-1])  # Reshape according to the image dimensions
 
-    return numpy_array
+    return numpy_array[:, ::-1, :]
 
 def convertToPloyData(image):
     # Step 2: Convert the binary numpy array to a PyVista structured grid
@@ -337,6 +337,15 @@ def write_skeleton_to_txt(skeleton: pv.PolyData, mito_object: MitoObject):
                 fw.write(f"{edge}\t{id}\t{point[0]:.5f}\t{point[1]:.5f}\t{point[2]:.5f}\t"
                           f"{width_array[p]:.5f}\t{intensity_array[p]:.5f}\n")
 
+def saveTIFFFile(VSS):
+    """
+        Convert to npuint8 by normalizing
+    """
+    tiffImg = (((VSS - VSS.min())/(VSS.max() - VSS.min()))*255.0).astype(np.uint8)
+    tiffImg_pv = pv.wrap(tiffImg)
+    print(type(tiffImg_pv))
+    io.imsave("Vesselness_Py.tif", tiffImg)
+
 
 def multiscale_vesselness(mitoObject):
     Image = None
@@ -412,25 +421,23 @@ def multiscale_vesselness(mitoObject):
         start_time = time.time()
         # Vesselness and Divergence Calculation
         VSSS = np.zeros_like(Image)
-        print(np.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma))
         for sigma in np.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma):
             AUX1, _, _ = get_vesselness(sigma, Image, mitoObject)
             VSSS = np.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
-        print("VSSS Calculation time : .......", (time.time() - start_time) * 1000)
-        # Apply Divergence Filter and Binarization
-        ImageEnhanced = get_divergence_filter(VSSS)
-        # Binary = binarize_and_convert_double_to_char(ImageEnhanced, mitoObject._div_threshold)
 
-        # Clean Boundaries, Label Components, and Fill Holes if necessary
-        start_time = time.time()
+        ImageEnhanced = get_divergence_filter(VSSS)
+
         ImageEnhanced = clear_image_boundaries(ImageEnhanced)
-        Volume, component_sizes, _ = label_connected_components(ImageEnhanced, _div_threshold)
+        
+        Volume, component_sizes, ncc = label_connected_components(ImageEnhanced, _div_threshold)
         # Iterate over the labeled volume and remove small components
         for component_label, size in enumerate(component_sizes):  # Labels start from 1 (0 is background)
             if size <= 5:
                 # Set all voxels of this component to 0
                 ImageEnhanced[Volume == component_label] = 0
-        print("Label Components Time taken : .......", (time.time() - start_time) * 1000)
+        
+        print("Number of components : ", ncc, " Total sizes : ", component_sizes)
+        
         # BINARIZATION
         Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
 
@@ -440,7 +447,6 @@ def multiscale_vesselness(mitoObject):
         # Exporting segmented image
         if _export_image_binary:
             io.imsave(mitoObject.FileName+".tif", Binary)
-            # export_binary_image(Binary, mitoObject)
 
         # Max Projection and Surface Extraction
         export_max_projection(Binary, mitoObject)
@@ -448,45 +454,45 @@ def multiscale_vesselness(mitoObject):
         print("Converting to binary Time taken ...........:", (time.time() - start_time) * 1000)
         # Saving the surface as PolyData
         # surface.save(mitoObject.FileName + "_mitosurface.vtk")
-        surface = get_iso_counters(convertToPloyData(ImageEnhanced), _div_threshold)
+        # surface = get_iso_counters(convertToPloyData(ImageEnhanced), _div_threshold)
     else:
         Binary = Image.deep_copy()
-        surface = get_iso_counters(convertToPloyData(Binary), 0.5)
+        # surface = get_iso_counters(convertToPloyData(Binary), 0.5)
     
     
     # surface = convertToPloyData(surface)
-    scale_polydata(surface, mitoObject)
+    # scale_polydata(surface, mitoObject)
     # savePolyData(surface, mitoObject)
-    surface.save(mitoObject.FileName + ".vtk")
+    # surface.save(mitoObject.FileName + ".vtk")
     #  Thinning skeleton function directly use scipy skeleton
     skeleton = skeletonize(Binary, method="lee")
-    skeleton = convertToPloyData(skeleton)
+    # skeleton = convertToPloyData(skeleton)
     
-    skeleton = skeleton.clean()
-    # For now we avoid the graph analyzer code ----------------->
-    start_time = time.time()
-    scale_polydata(skeleton, mitoObject)
+    # skeleton = skeleton.clean()
+    # # For now we avoid the graph analyzer code ----------------->
+    # start_time = time.time()
+    # scale_polydata(skeleton, mitoObject)
 
-    estimate_tubule_width(skeleton, surface, mitoObject)
-    estimate_tubule_length(skeleton)
-    print("Estimating Length Time taken ...........:", (time.time() - start_time) * 1000)
+    # estimate_tubule_width(skeleton, surface, mitoObject)
+    # estimate_tubule_length(skeleton)
+    # print("Estimating Length Time taken ...........:", (time.time() - start_time) * 1000)
 
-    if mitoObject.Type == "TIF":
-        # Load TIF file
-        image_data = pv.read(mitoObject.FileName + ".tif")
-    else:
-        # Load VTK file
-        image_data = pv.read(mitoObject.FileName + "-mitovolume.vtk")
+    # if mitoObject.Type == "TIF":
+    #     # Load TIF file
+    #     image_data = pv.read(mitoObject.FileName + ".tif")
+    # else:
+    #     # Load VTK file
+    #     image_data = pv.read(mitoObject.FileName + "-mitovolume.vtk")
     
-    # Shift the origin to (0,0,0)
-    image_data.origin = (0, 0, 0)
+    # # Shift the origin to (0,0,0)
+    # image_data.origin = (0, 0, 0)
 
-    map_image_intensity(skeleton, image_data, 6)
-    # write_skeleton_to_txt(skeleton, mitoObject)
+    # map_image_intensity(skeleton, image_data, 6)
+    # # write_skeleton_to_txt(skeleton, mitoObject)
 
-    # get_volume_from_skeleton_length_and_width(skeleton, mitoObject)
+    # # get_volume_from_skeleton_length_and_width(skeleton, mitoObject)
 
-    skeleton.save(mitoObject.FileName + "_skeleton.vtk")
+    # skeleton.save(mitoObject.FileName + "_skeleton.vtk")
 
 
 def parse_arguments():
@@ -505,7 +511,7 @@ def parse_arguments():
     parser.add_argument("-graph_off", action="store_false", help="Disable graph export", default=_export_graph_files)
     parser.add_argument("-labels_off", action="store_false", help="Disable node labels export", default=_export_nodes_label)
     parser.add_argument("-checkonly", action="store_true", help="Only check without full processing", default=_checkonly)
-    parser.add_argument("-_improve_skeleton_quality", action="store_false", help="Disable precision skeleton quality", default=_improve_skeleton_quality)
+    parser.add_argument("-_improve_skeleton_quality", help="Disable precision skeleton quality", default=_improve_skeleton_quality)
     parser.add_argument("-_export_image_resampled", action="store_true", help="Export resampled image", default=_export_image_resampled)
     parser.add_argument("-_export_image_binary", action="store_true", help="Export binary image", default=_export_image_binary)
     parser.add_argument("-binary", action="store_true", help="Use binary input")

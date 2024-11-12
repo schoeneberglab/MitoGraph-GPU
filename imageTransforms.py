@@ -78,6 +78,69 @@ average_intensity_kernel = cp.ElementwiseKernel(
     'average_intensity_kernel'
 )
 
+# Define the CUDA kernel for smoothing edge coordinates
+smoothing_edge_coordinates_kernel = cp.ElementwiseKernel(
+    'raw T vol, raw float16 coords, int32 depth, int32 height, int32 width',
+    'float16 output_z, float16 output_y, float16 output_x',
+    '''
+        // Get coordinate indices for current point
+        int idx = i * 3;
+        int z = (int)round(coords[idx]);
+        int y = (int)round(coords[idx + 1]);
+        int x = (int)round(coords[idx + 2]);
+
+        // Check 26-neighbors
+        int ssdx[26] = {-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1};
+        int ssdy[26] = {-1,-1,-1,-1,-1,-1,-1,-1,-1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+        int ssdz[26] = { 1, 1, 1, 0, 0, 0,-1,-1,-1, 1, 1, 1, 0, 0,-1,-1,-1, 1, 1, 1, 0, 0, 0,-1,-1,-1};
+
+        int curr_val = vol[z*height*width + y*width + x];
+        int prev_idx = -1;
+        int nxt_idx = -1;
+        int neigh = 0;
+        
+        // Process 26 neighbors and check if we find 2 new neighbor
+        for (int n = 0; n < 26 && curr_val > 0; n++) {
+            int nx = x + ssdx[n];
+            int ny = y + ssdy[n];
+            int nz = z + ssdz[n];
+
+            if (nz >= 0 && nz < depth && 
+                ny >= 0 && ny < height && 
+                nx >= 0 && nx < width) {
+                int val = vol[nz*height*width + ny*width + nx];
+                if (val == curr_val) {
+                    neigh = 0;
+                    break;
+                }
+                if (val > 0) {
+                    neigh += 1;
+                    if (prev_idx == -1) {
+                        prev_idx = val - 1;
+                    } else {
+                        nxt_idx = val - 1;
+                    }
+                }
+            }
+        }
+
+        if (neigh != 2) {
+            output_z = coords[idx]; 
+            output_y = coords[idx + 1];
+            output_x = coords[idx + 2];
+        } else {
+            prev_idx = 3 * prev_idx;
+            nxt_idx = 3 * nxt_idx;
+            output_z = (1.0 / 3.0) * (coords[prev_idx] + coords[idx] + coords[nxt_idx]);
+            output_y = (1.0 / 8.0) * (coords[prev_idx + 1] + 6*coords[idx + 1] + coords[nxt_idx + 1]);
+            output_x = (1.0 / 8.0) * (coords[prev_idx + 2] + 6*coords[idx + 2] + coords[nxt_idx + 2]);
+        }
+        
+    ''',
+    'smooth_edge_coordinates_kernel'
+)
+
+
 def scale_polydata(polydata, mito_object, _dxy, _dz):
     points = polydata.points
     points[:, 0] = _dxy * (points[:, 0] + mito_object.Ox)
@@ -640,7 +703,7 @@ def merge_junction(volume):
     degree_2_indices = cp.where(volume == -1)
     volume[degree_2_indices] = cp.arange(degree_2_indices[0].shape[0]) + ncc + 1
     
-    points = cp.concatenate((cp.stack(points, axis=0), cp.vstack(degree_2_indices).T), axis=0)
+    points = cp.concatenate((cp.stack(points, axis=0), cp.vstack(degree_2_indices).T), axis=0).astype(cp.float16)
     return ncc, points
 
 def get_edge_length(vertices, edges):
@@ -699,6 +762,39 @@ def get_average_intensity_gpu(image_gpu, coordinates):
     # Return result as numpy array
     return output_gpu
 
+def smooth_edge_coordinates(volume, points):
+    """
+        1. Smooth all the coordinates wherever neighbour count = 2
+        2. Vol label and points index match for us. This will be easy indexing
+    """
+
+    # Round coordinates and convert to int32
+    # coords_gpu = cp.round(points).astype(cp.int32)
+    
+    # Get image dimensions
+    depth, height, width = IMAGE_SHAPE
+
+    # Initialize output array
+    output_gpu_z = cp.zeros(len(points), dtype=points.dtype)
+    output_gpu_y = cp.zeros(len(points), dtype=points.dtype)
+    output_gpu_x = cp.zeros(len(points), dtype=points.dtype)
+
+    # Run the kernel and stack the output later
+    smoothing_edge_coordinates_kernel(
+        volume,
+        points,
+        depth,
+        height,
+        width,
+        output_gpu_z,
+        output_gpu_y,
+        output_gpu_x
+    )
+
+    # Return result by stacking them across columns
+    return cp.stack((output_gpu_z, output_gpu_y, output_gpu_x), axis=1)
+
+
 def generating_graph(original_img, skeleton, _dxy, _dz, _ox, _oy, _oz):
     vol = get_junctions(skeleton)
     labels, points = merge_junction(volume=vol)
@@ -721,6 +817,7 @@ def generating_graph(original_img, skeleton, _dxy, _dz, _ox, _oy, _oz):
 
     # Consider we have an original image, we have to map intensities
     # Get intensities from below using cuda kernel
+    points = smooth_edge_coordinates(vol, points)
     intensities = get_average_intensity_gpu(original_img, points)
 
     # Get coordinates using mitoObject

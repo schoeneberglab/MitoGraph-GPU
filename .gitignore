@@ -2,3 +2,6 @@
 **__pycache__
 temp.ipynb
 data/
+yes_cells/
+data2/
+*.zip

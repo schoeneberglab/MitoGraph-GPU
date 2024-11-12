@@ -411,10 +411,9 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
 
 
 def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
-    # start_time = time.time()
     dim = image.shape
     L1, L2, L3, frobenius_norm = compute_hessian_eigenvalues_and_frobenius(image, sigma)
-    # print("Hessian Eigen Value Time taken for 1 sigma: .......", (time.time() - start_time) * 1000)
+    
     # Step 7: Create FThresh array
     FThresh = cp.zeros((dim[0], nblks, nblks))
 
@@ -431,20 +430,14 @@ def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
     # Step 9: Normalize FThresh
     FThresh = cp.sqrt(FThresh)
 
-    Fro = cp.zeros(image.shape, dtype="float")
     # Step 10: Region-based thresholding
-    # Create an extended version of Fro for neighbor summation
-    extended_Fro = cp.pad(Fro.reshape(dim), pad_width=1, mode='edge')
+    # # Create an extended version of Fro for neighbor summation
 
-    # Collect neighbors and average
-    frobneigh = (
-        extended_Fro[1:-1, 1:-1, :-2] +
-        extended_Fro[1:-1, 1:-1, 2:] +
-        extended_Fro[1:-1, :-2, 1:-1] +
-        extended_Fro[1:-1, 2:, 1:-1] +
-        extended_Fro[:-2, 1:-1, 1:-1] +
-        extended_Fro[2:, 1:-1, 1:-1]
-    ) / 6.0
+    # Create the 6-connectivity structure
+    structure = cp.array([[[0, 0, 0], [0, 1 / 6, 0], [0, 0, 0]],  # z-1 slice
+                            [[0, 1 / 6, 0], [1 / 6, 0, 1 / 6], [0, 1 / 6, 0]],  # z slice
+                            [[0, 0, 0], [0, 1 / 6, 0], [0, 0, 0]]]) # z+1 slice
+    frobneigh = convolve(frobenius_norm, structure, output=frobenius_norm.dtype, mode="constant")
 
     # Apply region-based thresholding
     block_x = (nblks * cp.arange(dim[2])[:, None, None] / dim[2]).astype(int)
@@ -457,7 +450,7 @@ def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
     L2[threshold_mask] = 0.0
     L3[threshold_mask] = 0.0
 
-    return L1, L2, L3, Fro, FThresh 
+    return L1, L2, L3, FThresh 
 
 
 # ================================================================
@@ -475,7 +468,7 @@ def get_vesselness(sigma, image_data, mitoObject):
     
     # Check if adaptive threshold is enabled and compute Hessian eigenvalues
     if mitoObject._adaptive_threshold:
-        L1, L2, L3, _, _ = compute_hessian_eigenvalues_and_frobenius_z_threshold(sigma, image_data, mitoObject._nblks)
+        L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius_z_threshold(sigma, image_data, mitoObject._nblks)
     else:
         L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius(image_data, sigma)
     

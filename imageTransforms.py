@@ -1,24 +1,98 @@
 # Implement all image transform realted functions in this file. Use pyvista, numpy and skimage
-import numpy as np
+import numpy
+import cupy as np
 import pyvista as pv
-from scipy.ndimage import label, gaussian_filter, binary_fill_holes
-from skimage.measure import marching_cubes
-from skimage.transform import resize
-from numpy.linalg import eigh
+# from scipy.ndimage import label, gaussian_filter, binary_fill_holes
+from cupyx.scipy.ndimage import label, gaussian_filter, binary_fill_holes, convolve, labeled_comprehension
+# from skimage.measure import marching_cubes
+# from skimage.transform import resize
+# from numpy.linalg import eigh
+from skimage.morphology import skeletonize
+from cupy.linalg import eigvalsh
 from scipy.spatial import KDTree
-from skimage import io
+from skimage import io, img_as_ubyte
 from mitopology.mito_object import MitoObject, Attribute
 import time
-import torch
+import igraph as ig
+# import torch
 
-def scale_polydata(polydata, mito_object):
+IMAGE_SHAPE = None
+DEBUG = False
+
+def export_max_projection(image, mitoObject):
+    """
+    Save the max projection of a 3D image into a PNG file.
+    
+    Parameters:
+    image (np.ndarray): The input 3D image in numpy format.
+    file_name (str): The output PNG file name.
+    """
+    
+    # Debug Message
+    if DEBUG:
+        print("Saving Max projection...")
+
+    # Vectorized max projection calculation
+    max_projection = numpy.max(image, axis=0)[::-1, :]
+    io.imsave(mitoObject.FileName + "_binary_max_projection.png", max_projection)
+
+    # Debug Message
+    if DEBUG:
+        print("File Saved!")
+
+# Define the CUDA kernel for average intensity calculation
+average_intensity_kernel = np.ElementwiseKernel(
+    'raw T image, raw int32 coords, int32 depth, int32 height, int32 width',
+    'T output',
+    '''
+        // Get coordinate indices for current point
+        int idx = i * 3;
+        int z = coords[idx];
+        int y = coords[idx + 1];
+        int x = coords[idx + 2];
+        
+        // Initialize sum and count
+        T sum = 0;
+        
+        // Check 6-connected neighbors
+        int dx[6] = {0, 0, 0, 0, 1, -1};
+        int dy[6] = {0, 0, 1, -1, 0, 0};
+        int dz[6] = {1, -1, 0, 0, 0, 0};
+        
+        // Process each neighbor
+        for (int n = 0; n < 6; n++) {
+            int nx = x + dx[n];
+            int ny = y + dy[n];
+            int nz = z + dz[n];
+            
+            if (nz >= 0 && nz < depth && 
+                ny >= 0 && ny < height && 
+                nx >= 0 && nx < width) {
+                sum += image[nz * height * width + ny * width + nx];
+            }
+        }
+        
+        // Calculate average
+        output = sum / 6;
+    ''',
+    'average_intensity_kernel'
+)
+
+def scale_polydata(polydata, mito_object, _dxy, _dz):
     points = polydata.points
-    points[:, 0] = mito_object['_dxy'] * (points[:, 0] + mito_object['Ox'])
-    points[:, 1] = mito_object['_dxy'] * (points[:, 1] + mito_object['Oy'])
-    points[:, 2] = mito_object['_dz'] * (points[:, 2] + mito_object['Oz'])
+    points[:, 0] = _dxy * (points[:, 0] + mito_object.Ox)
+    points[:, 1] = _dxy * (points[:, 1] + mito_object.Oy)
+    points[:, 2] = _dz * (points[:, 2] + mito_object.Oz)
     polydata.points = points  # Update the points in the polydata object
 
+def convertToPloyData(image, mitoObject, _dxy, _dz):
+    pvUniformGrid = pv.wrap(image.transpose(2, 1, 0))
+    surface = pvUniformGrid.extract_surface()
+    scale_polydata(surface, mitoObject, _dxy, _dz)
+    return surface
+
 def sample_background_intensity(scalars, N=1000):
+
     idx = np.random.randint(0, scalars.size, size=N)
     return np.min(scalars[idx])
 
@@ -38,26 +112,13 @@ def convert_16bit_to_8bit(image):
     if image.dtype == np.uint8:
         return image
     
-    # Check if the image is 16-bit
-    # if image.point_data['ImageScalars'].dtype == np.uint16:
     if image.dtype == np.uint16:
-        # print("Converting from 16-bit to 8-bit...")
-
-        # Create a new image for the 8-bit result
-        image8 = image.copy()
-
-        # Get the scalars (pixel values) from the 16-bit image
-        # scalars_short = image.point_data['ImageScalars'] # Change the key if needed
-        
         # Compute the range (min, max) of the pixel intensities
-        intensity_range = (image8.min(), image8.max())
+        intensity_range = (image.min(), image.max())
         # print(f"\tOriginal intensities range: {intensity_range}")
 
         # Scale the 16-bit values to 8-bit values
-        image8 = ((image8 - intensity_range[0]) / (intensity_range[1] - intensity_range[0]) * 255.0).astype(np.uint8)
-
-        # Update the 8-bit image with the new scaled scalars
-        # image8.point_data['ImageScalars'] = scalars_char
+        image8 = ((image - intensity_range[0]) / (intensity_range[1] - intensity_range[0]) * 255.0).astype(np.uint8)
         return image8
 
     # If the image is neither 8-bit nor 16-bit, return None
@@ -76,29 +137,14 @@ def binarize_and_convert_double_to_char(image, threshold):
     Returns:
         pyvista.UniformGrid: The output image with unsigned char scalars.
     """
-    # Create a shallow copy of the input image
-    image8 = image.copy()
-
-    # # Extract 'ImageScalars' from the input image
-    # scalars_double = image.point_data['ImageScalars']
-    # N = len(scalars_double)
-    
-    # # Get the intensity range of the scalars
-    # range_min, range_max = scalars_double.min(), scalars_double.max()
-    
-    # # Create an array to hold the unsigned char data
-    # scalars_char = np.zeros(N, dtype=np.uint8)
     
     if threshold > 0:
         # Binarization based on the threshold
         # scalars_char = np.where(scalars_double <= threshold, 0, 255).astype(np.uint8)
-        image8 = np.where(image8 <= threshold, 0, 255).astype(np.uint8)
+        image8 = np.where(image <= threshold, 0, 255).astype(np.uint8)
     else:
         # Normalize and convert double to char (0-255 range)
-        # scalars_char = (255 * (scalars_double - range_min) / (range_max - range_min)).astype(np.uint8)
-        image8 = (255*(image8 - image8.min()) / (image8.max() - image8.min()))
-    # Set the new scalars in the image, using 'ImageScalars' name
-    # image8.point_data['ImageScalars'] = scalars_char
+        image8 = (255*(image - image.min()) / (image.max() - image.min())).astype(np.uint8)
     
     return image8
 
@@ -148,13 +194,6 @@ def fill_holes(image_data):
     Returns:
         pyvista.UniformGrid: The output 3D image grid with filled holes.
     """
-    # dims = image_data.dimensions
-
-    # Extract scalar data (as a numpy array)
-    # scalars = image_data.point_data['ImageScalars']
-    
-    # Create a binary volume: 1 for holes (where scalar is 0), 0 otherwise
-    # volume = np.where(image_data == 0, 1, 0)
     
     # Define 6-connectivity offsets for neighbors (shift in x, y, z directions)
     structure = np.array([[[0, 0, 0], 
@@ -170,26 +209,6 @@ def fill_holes(image_data):
                         [0, 0, 0]]])
 
     return binary_fill_holes(image_data, structure)
-    
-    # Reshape the volume for easier handling
-    # volume = volume.reshape(dims)
-
-    # Perform connected component labeling using scipy's label function
-   
-    # labeled_volume, _ = label(volume, structure=structure)
-
-    # Now, we modify only the scalar data at the points where the label indicates a filled hole
-    # mask = labeled_volume < -1  # Find points where label < -1 (i.e., filled holes)
-    # Can't use -1 here need to change this
-    # image_data[labeled_volume < -1] = 255
-    # We only modify the points/scalars that correspond to these points in the original data
-    # scalars[mask.ravel()] = 255  # Set the scalar value to 255 for points in filled holes
-    # image_data[mask] = 255
-    # Update the image data with the modified scalar values
-    # image_data.point_data['ImageScalars'] = scalars
-
-    return image_data
-
 
 # ================================================================
 #   ROUTINES FOR VESSELNESS CALCUATION VIA DISCRETE APPROCH
@@ -254,7 +273,9 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     
     # Step 1: Apply Gaussian smoothing
     # print("Hessian Eigne Values : ", image.shape, image.dtype)
-    image_smoothed = gaussian_filter(image, sigma=sigma, radius=int(10*sigma))
+    # image_smoothed = gaussian_filter(image, sigma=sigma, radius=int(10*sigma))
+    image_smoothed = gaussian_filter(image, sigma=sigma)
+
 
     # Step 2: Compute first-order derivatives (using get_image_derivative_discrete filter)
     Dx = np.gradient(image_smoothed, axis=2)
@@ -269,7 +290,6 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     Dxz = np.gradient(Dz, axis=2)
     Dyz = np.gradient(Dz, axis=1)
     
-    start_time = time.time()
     # Step 4: Create a Hessian matrix of shape (p, q, r, 3, 3)
     p, q, r = image.shape
     hessian = np.zeros((p, q, r, 3, 3))
@@ -304,7 +324,8 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     # Apply mask to get only relevant matrices for eigenvalue computation
     hessian_submatrices = reshaped_hessian_flat[mask_flat]
     
-    computed_eigenvalues, _ = eigh(hessian_submatrices)
+    # computed_eigenvalues, _ = eigh(hessian_submatrices)
+    computed_eigenvalues = eigvalsh(hessian_submatrices)
     eigenvalues[mask] = computed_eigenvalues
 
     eigenvalues = np.take_along_axis(
@@ -451,29 +472,6 @@ def get_divergence_filter(Scalars, s=2):
 
     return divergence
 
-def get_iso_counters(mesh, threshold):
-
-    # # Step 2: Extract isosurface (contours) using marching cubes
-    # verts, faces, normals, values = marching_cubes(image, level=threshold)
-    # # Step 3: Round the vertices to the nearest integer and ensure they're within the bounds
-    # verts_rounded = np.round(verts).astype(int)
-
-    # # Step 4: Clip the rounded vertices to ensure they stay within the grid bounds
-    # # This step is important if some vertices are outside the bounds of the image due to rounding
-    # output_shape = image.shape
-    # verts_clipped = np.clip(verts_rounded, 0, np.array(output_shape) - 1)
-
-    # # Step 5: Create a binary 3D grid for storing the isosurface using vectorized operations
-    # iso_surface_binary = np.zeros(output_shape, dtype=np.uint8)
-
-    # # Use numpy's advanced indexing to set the vertices in the binary grid to True
-    # iso_surface_binary[verts_clipped[:, 0], verts_clipped[:, 1], verts_clipped[:, 2]] = 255
-    # return iso_surface_binary
-    return mesh.contour([threshold])
-
-
-
-
 # /* ================================================================
 #    WIDTH ANALYSIS
 # =================================================================*/
@@ -573,3 +571,221 @@ def get_volume_from_skeleton_length_and_width(poly_data: pv.PolyData, mito_objec
     # Store attributes in mito_object
     mito_object.attributes.append(Attribute("Total length (um)", total_length))
     mito_object.attributes.append(Attribute("Volume from length (um3)", total_volume))
+
+
+def loop_identifications(binary_image, improve_quality=True):
+    # Initialize volume array
+    volume = np.zeros_like(binary_image, dtype=np.int16)
+    volume[binary_image > 0] = -1
+    self_loops = 0
+
+    if improve_quality:
+        # Step 1: Label connected components (26-connected) in the 3D binary image
+        labeled_image, _ = label(binary_image, structure=np.ones((3, 3, 3)))
+
+        # Step 2: Count the neighbors for each voxel by convolving with a 3x3x3 structure (excluding self)
+        structure = np.ones((3, 3, 3), dtype=int)
+        structure[1, 1, 1] = 0  # Exclude the center voxel itself
+        
+        neighbor_count = convolve(binary_image, structure, output=np.int16, mode='constant')
+
+        # Step 3: Detect junctions where the number of neighbors != 2
+        # -1 is used to ignore the center voxel when calculating junction points.
+        junctions_mask = np.logical_and((labeled_image > 0), (neighbor_count != 2))
+        # Assuming labeled_image and junctions_mask are already defined
+        # Find all unique labels where junctions_mask is True
+        unique_labels = np.unique(labeled_image[junctions_mask])
+
+        # Update junctions_mask to True wherever labeled_image has one of the unique labels
+        junctions_mask |= np.isin(labeled_image, unique_labels)
+
+        # For loop nodes or fixed components, get the junctions with max index value
+        _, occurence = np.unique(np.where(~junctions_mask, labeled_image, 0), return_index=True)
+        volume[np.unravel_index(occurence[1:], volume.shape)] = np.arange(1, occurence.shape[0])
+        self_loops = len(occurence[1:])
+    
+    return volume, self_loops
+
+def get_junctions(binary_image):
+    # Step 1: Identify all non-zero points in the image
+    volume, self_loops = loop_identifications(binary_image)
+
+    # Step 2: Count neighbors by convolving with a 3x3x3 kernel (excluding self)
+    structure = np.ones((3, 3, 3), dtype=bool)
+    structure[1, 1, 1] = 0  # Exclude the center voxel itself
+    neighbor_count = convolve(binary_image, structure, output=np.int16, mode='constant')
+
+    # Step 3: Create a junctions mask where the number of neighbors is not equal to 2
+    junctions_mask = np.logical_and((binary_image == 1), (neighbor_count != 2))
+
+    indices = np.where(junctions_mask)
+    volume[indices] = np.arange(indices[0].shape[0]) + self_loops + 1
+
+    return volume
+
+def merge_fn(val, pos):
+    # print("fn says: %s : %s" % (val, pos))
+    return np.mean(np.array(np.unravel_index(pos, IMAGE_SHAPE)), axis=1)
+
+def merge_junction(volume):
+    
+    junctions_mask = volume > 0
+    # Step 1: Label connected components in the junctions mask
+    labeled_components, ncc = label(junctions_mask, structure=np.ones((3, 3, 3)))
+    # print("Number of labeled componnests or junctions after merging : ", ncc)
+    points = labeled_comprehension(volume, labeled_components, np.arange(1, ncc+1), func=merge_fn, out_dtype=object, default=None, pass_positions=True)
+    # Step 2: Get minimum values for connectivity
+    volume[junctions_mask] = labeled_components[junctions_mask]
+    # Step 3: Get all other places where vol = -1, give ascending order of voxel label
+    degree_2_indices = np.where(volume == -1)
+    volume[degree_2_indices] = np.arange(degree_2_indices[0].shape[0]) + ncc + 1
+    
+    points = np.concatenate((np.stack(points, axis=0), np.vstack(degree_2_indices).T), axis=0)
+    return ncc, points
+
+def get_edge_length(vertices, edges):
+    """
+    Calculate lengths of edges in a 3D mesh using CuPy GPU acceleration.
+    
+    Parameters:
+    vertices: np.ndarray of shape (N, 3) containing 3D coordinates
+    edges: np.ndarray of shape (M, 2) containing pairs of vertex indices that form edges
+    
+    Returns:
+    cp.ndarray of shape (M,) containing the length of each edge
+    """
+
+    # Get start and end points of each edge
+    start_points = vertices[edges[:, 0]]  # Shape: (M, 3)
+    end_points = vertices[edges[:, 1]]    # Shape: (M, 3)
+    
+    # Calculate differences between start and end points
+    edge_vectors = end_points - start_points      # Shape: (M, 3)
+    
+    # Calculate squared distances and take square root
+    return np.sqrt(np.sum(edge_vectors ** 2, axis=1))
+
+def get_average_intensity_gpu(image_gpu, coordinates):
+    """
+    Calculate average intensity around given coordinates using 6-connectivity in a 3D image using GPU.
+    
+    Parameters:
+    image_3d: 3D numpy array representing the image
+    coordinates: Nx3 array of coordinates (x, y, z)
+    
+    Returns:
+    numpy array of average intensities for each coordinate
+    """
+    
+    # Round coordinates and convert to int32
+    coords_gpu = np.round(coordinates).astype(np.int32)
+    
+    # Get image dimensions
+    depth, height, width = IMAGE_SHAPE
+    
+    # Initialize output array
+    output_gpu = np.zeros(len(coordinates), dtype=image_gpu.dtype)
+    
+    # Run the kernel
+    average_intensity_kernel(
+        image_gpu, 
+        coords_gpu, 
+        depth, 
+        height, 
+        width,
+        output_gpu
+    )
+    
+    # Return result as numpy array
+    return output_gpu
+
+def generating_graph(original_img, skeleton, _dxy, _dz, _ox, _oy, _oz):
+    vol = get_junctions(skeleton)
+    labels, points = merge_junction(volume=vol)
+
+    junctions = np.argwhere(vol > 0)
+    if labels == 0:
+            print("Z-stack seems to be empty. Aborting...")
+            return None
+
+    dist_matrix = np.sqrt(np.sum((junctions[:, np.newaxis, :] - junctions[np.newaxis, :, :]) ** 2, axis=-1))
+    threshold = np.sqrt(3)
+    mask = np.triu(dist_matrix <= threshold, k=1)  # Consider only the upper triangular matrix for unique pairs
+    unique_pairs = np.argwhere(mask)
+
+
+    edges_shape = unique_pairs.shape
+    junction_indices = unique_pairs.ravel()
+    vol_indices = junctions[junction_indices]
+    edges = (vol[vol_indices[:, 0], vol_indices[:, 1], vol_indices[:, 2]] - 1).reshape(edges_shape)
+
+    # Consider we have an original image, we have to map intensities
+    # Get intensities from below using cuda kernel
+    intensities = get_average_intensity_gpu(original_img, points)
+
+    # Get coordinates using mitoObject
+    points[:, 2] = _dxy * (points[:, 2] + _ox)
+    points[:, 1] = _dxy * (points[:, 1] + _oy)
+    points[:, 0] = _dz * (points[:, 0] + _oz)
+    points = points[:, ::-1]
+
+    edge_weight = get_edge_length(points, edges)
+    return points.get(), edges.get(), edge_weight.get(), intensities.get()
+
+
+def thinning3D(image_cpu, mitoObject, _dxy, _dz, _div_threshold=0.1666667, _improve_skeleton_quality=True, _export_image_binary=False):
+    global IMAGE_SHAPE
+    IMAGE_SHAPE = image_cpu.shape
+    original_image = np.asarray(image_cpu)
+    # Conversion 16-bit to 8-bit
+    Image = convert_16bit_to_8bit(original_image)
+    
+    if not mitoObject._binary_input:
+        # Vesselness and Divergence Calculation
+        VSSS = np.zeros_like(Image)
+        for sigma in np.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma):
+            AUX1, _, _ = get_vesselness(sigma, Image, mitoObject)
+            VSSS = np.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
+
+        ImageEnhanced = get_divergence_filter(VSSS)
+
+        ImageEnhanced = clear_image_boundaries(ImageEnhanced)
+        
+        Volume, component_sizes, _ = label_connected_components(ImageEnhanced, _div_threshold)
+        # Iterate over the labeled volume and remove small components
+        for component_label, size in enumerate(component_sizes):  # Labels start from 1 (0 is background)
+            if size <= 5:
+                # Set all voxels of this component to 0
+                ImageEnhanced[Volume == component_label] = 0
+        
+        # print("Number of components : ", ncc, " Total sizes : ", component_sizes)
+        
+        # BINARIZATION
+        Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
+
+        if _improve_skeleton_quality:
+            Binary = fill_holes(Binary)
+
+        # Exporting segmented image
+        if _export_image_binary:
+            io.imsave(mitoObject.FileName+".tif", Binary.get())
+    else:
+        Binary = Image
+
+    Binary = Binary.get()
+    # surface_cpu = Binary.get() #Convert this to polydata later to save the surface
+    skeleton_cpu = skeletonize(Binary, method="lee")
+    coordinates, edges, edge_weight, intensity = generating_graph(original_image, np.asarray(skeleton_cpu), _dxy, _dz, mitoObject.Ox, mitoObject.Oy, mitoObject.Oz)
+
+    g = ig.Graph(n=len(coordinates), edges=edges, directed=False)
+    # Set vertex properties using numpy arrays directly
+    g.vs['coordinate'] = coordinates  # Storing the entire 3D coordinates as a numpy array
+    g.vs['intensity'] = intensity  # Intensity values
+    g.vs['index'] = np.arange(len(coordinates))  # Index as a numpy array
+    g.es['distance'] = edge_weight
+
+    export_max_projection(img_as_ubyte(Binary), mitoObject)
+    surface = convertToPloyData(Binary, mitoObject, _dxy, _dz)
+    g.write_pickle(mitoObject.FileName + "_graph.pkl")
+    surface.save(mitoObject.FileName + "_surface.vtk")
+    io.imsave(mitoObject.FileName + "_skeleton.tif",img_as_ubyte(skeleton_cpu))

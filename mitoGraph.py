@@ -5,11 +5,14 @@ import time
 import numpy as np
 from skimage import io
 from skimage.morphology import skeletonize
+from skimage.transform import resize
 from mitopology.mito_object import MitoObject
 from imageTransforms import *
 from tqdm import tqdm
 
 # Constants and global defaults
+DEBUG = False
+CUDA = True
 MITOGRAPH_VERSION = "v0.1"
 _rad = 0.150
 _dxy = -1.0
@@ -24,220 +27,23 @@ _checkonly = False
 _resample = -1.0
 _improve_skeleton_quality = True
 
-# Neighbor lookup table
-ssdx_sort = [0, -1, 0, 1, 0, 0, -1, 0, 1, 0, -1, 1, 1, -1, -1, 0, 1, 0, -1, 1, 1, -1, -1, 1, 1, -1]
-ssdy_sort = [0, 0, -1, 0, 1, 0, 0, -1, 0, 1, -1, -1, 1, 1, 0, -1, 0, 1, -1, -1, 1, 1, -1, -1, 1, 1]
-ssdz_sort = [-1, 0, 0, 0, 0, 1, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, -1, -1, -1, -1, 1, 1, 1, 1]
-
-def scale_polydata(polydata, mito_object):
-    points = polydata.points
-    points[:, 0] = mito_object['_dxy'] * (points[:, 0] + mito_object['Ox'])
-    points[:, 1] = mito_object['_dxy'] * (points[:, 1] + mito_object['Oy'])
-    points[:, 2] = mito_object['_dz'] * (points[:, 2] + mito_object['Oz'])
-    polydata.points = points  # Update the points in the polydata object
+# # Neighbor lookup table
+# ssdx_sort = [0, -1, 0, 1, 0, 0, -1, 0, 1, 0, -1, 1, 1, -1, -1, 0, 1, 0, -1, 1, 1, -1, -1, 1, 1, -1]
+# ssdy_sort = [0, 0, -1, 0, 1, 0, 0, -1, 0, 1, -1, -1, 1, 1, 0, -1, 0, 1, -1, -1, 1, 1, -1, -1, 1, 1]
+# ssdz_sort = [-1, 0, 0, 0, 0, 1, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, -1, -1, -1, -1, 1, 1, 1, 1]
 
 def ScanFolderForThisExtension(folder, extension):
-    # Placeholder for actual implementation
-    # return [f for f in os.listdir(folder) if f.endswith(extension)]
+    """
+    Get all the files within a folder with extension provided
+    """
     return [os.path.splitext(os.path.join(folder, f))[0] 
-            for f in os.listdir(folder) if f.endswith(extension)]
-
-def export_max_projection(image, mitoObject):
-    """
-    Save the max projection of a 3D image into a PNG file.
-    
-    Parameters:
-    image (pv.UniformGrid): The input 3D image in pyvista format.
-    file_name (str): The output PNG file name.
-    """
-    
-    # Debug Message
-    print("Saving Max projection...")
-
-    # Get image dimensions
-    # dim = image.shape
-    # max_p = pv.wrap(np.zeros((dim[0], dim[1], 1)))
-    # n = dim[0] * dim[1]
-
-    # Get the numpy array of the image data (assuming it's a scalar field)
-    # image_array = image['ImageScalars']  # Adjust the key to match the actual scalar name in your image
-
-    # Create the array for the max projection
-    # max_projection = np.zeros((dim[1], dim[0]), dtype=np.uint8)
-
-    # Vectorized max projection calculation
-    max_projection = np.max(image, axis=0)
-
-    # Set the max projection data into the new grid
-    # max_p.cell_data["MaxProjection"] = max_projection.flatten()
-
-    # Write the max projection to a PNG file
-    # max_p.plot(cpos="xy")  # Optional: visualize the projection before saving
-
-    # Convert the projection to an image and save as PNG
-    # pv.save_texture_as_png(file_name, max_projection)
-    io.imsave(mitoObject.FileName + ".png", max_projection)
-
-    # Debug Message
-    print("File Saved!")
-
-def export_detailed_max_projection(mito_object):
-
-    # =======================================================================================
-    #                 |                |                 |                |                 |
-    #  Total MaxProj  |      First     |       Top       |       Top      |       Top       |
-    # (original tiff) |      Slice     |     8 slices    |     surface    |     skeleton    |
-    #                 |                |                 |                |                 |
-    # =======================================================================================
-    #                 |                |                 |                |                 |
-    #  Total MaxProj  |      Last      |      Bottom     |     Bottom     |     Bottom      |
-    #    (surface)    |      Slice     |     8 slices    |     surface    |     skeleton    |
-    #                 |                |                 |                |                 |
-    # =======================================================================================
-
-    print("Saving Detailed Max projection...")
-
-    # Construct file names
-    tiff_file = Path(mito_object.FileName + ".tif")
-    surface_file = Path(mito_object.FileName + "_mitosurface.vtk")
-    skeleton_file = Path(mito_object.FileName + "_skeleton.vtk")
-
-    # Read TIFF file
-    try:
-        image = io.imread(str(tiff_file))
-    except FileNotFoundError:
-        print(f"File {tiff_file} cannot be opened.")
-        return
-
-    # Convert from 16-bit to 8-bit if necessary
-    image = convert_16bit_to_8bit(image)
-
-    # Load surface and skeleton
-    surface = pv.read(str(surface_file))
-    skeleton = pv.read(str(skeleton_file))
-
-    # Stack Dimensions
-    dim = image.shape
-    print(f"Dim = [{dim[0]}, {dim[1]}, {dim[2]}]")
-
-    # Surface Bounds
-    bounds = surface.bounds
-    zi = round(bounds[4] / mito_object['_dz'])
-    zi -= (zi > 1)
-    zf = round(bounds[5] / mito_object['_dz'])
-    zf += (zi < dim[2] - 1)
-
-    print(f"Z = [{zi}, {zf}]")
-
-    # Create Plane
-    plane = pv.Plane(i_size=5 * dim[0], j_size=2 * dim[1], j_direction='y')
-
-    # Max Projection Array
-    max_p_array = np.zeros((5 * dim[0], 2 * dim[1]), dtype=np.uint8)
-
-    # Max Projection bottom (vectorized)
-    max_p_array[2 * dim[0]:3 * dim[0], :dim[1]] = np.max(image[:, :, zi:zi + 8], axis=2)
-
-    # Max Projection top (vectorized)
-    max_p_array[2 * dim[0]:3 * dim[0], dim[1]:] = np.max(image[:, :, zf - 8:zf], axis=2)
-
-    # Partial surface Projection (vectorized)
-    surface_points = np.round(surface.points / mito_object['_dxy']).astype(int)
-    z_coords = np.round(surface.points[:, 2] / mito_object['_dz']).astype(int)
-
-    mask_bottom = (zi <= z_coords) & (z_coords <= zi + 8)
-    mask_top = (zf - 8 <= z_coords) & (z_coords <= zf)
-
-    max_p_array[surface_points[mask_bottom][:, 0] + 3 * dim[0], surface_points[mask_bottom][:, 1]] = 255
-    max_p_array[surface_points[mask_top][:, 0] + 3 * dim[0], surface_points[mask_top][:, 1] + dim[1]] = 255
-
-    # Complete surface Projection (vectorized)
-    max_p_array[surface_points[:, 0], surface_points[:, 1] + dim[1]] = 255
-
-    # Partial skeleton Projection (vectorized)
-    skeleton_points = np.round(skeleton.points / [mito_object['_dxy'], mito_object['_dxy'], mito_object['_dz']]).astype(int)
-    z_coords_skeleton = skeleton_points[:, 2]
-
-    mask_bottom_skeleton = (zi <= z_coords_skeleton) & (z_coords_skeleton <= zi + 8)
-    mask_top_skeleton = (zf - 8 <= z_coords_skeleton) & (z_coords_skeleton <= zf)
-
-    max_p_array[skeleton_points[mask_bottom_skeleton][:, 0] + 4 * dim[0], skeleton_points[mask_bottom_skeleton][:, 1]] = 255
-    max_p_array[skeleton_points[mask_top_skeleton][:, 0] + 4 * dim[0], skeleton_points[mask_top_skeleton][:, 1] + dim[1]] = 255
-
-    # Complete max projection (vectorized)
-    max_p_array[:dim[0], dim[1]:] = np.max(image, axis=2)
-
-    # First and last slice (vectorized)
-    # Check this if dim[0] == dim[1]. Else some problem with logic in code.
-    max_p_array[dim[0]:2 * dim[0], :dim[1]] = image[:, :, 0]
-    max_p_array[dim[0]:2 * dim[0], dim[1]:] = image[:, :, dim[2] - 1]
-
-    # Save the result as a PNG file
-    output_image = (max_p_array / max_p_array.max() * 255).astype(np.uint8)
-    io.imsave(str(Path(mito_object['FileName'] + "_detailed.png")), output_image)
-
-    print(f"{mito_object['FileName']} [done]")
-
-def dump_results(mito_object):
-    # Open the output file
-    with open(f"{mito_object['FileName']}.mitograph", "w") as findv:
-        # Write attribute names
-        findv.write("\t".join(attr['name'] for attr in mito_object['attributes']) + "\n")
-        # Write attribute values
-        findv.write("\t".join(f"{attr['value']:.5f}" for attr in mito_object['attributes']) + "\n")
-    
-    # Print completion message
-    print(f"{mito_object['FileName']}\t[done]")
-
-def export_config_file(mito_object, mitograph_version, _dxy, _dz, _rad, _div_threshold):
-    # Boolean values formatting
-    _t = "[True]"
-    _f = "[False]"
-    
-    # Open config file for writing
-    with open(f"{mito_object['Folder']}/mitograph.config", "w") as f:
-        # Write the version info, adaptive algorithm if applicable
-        if mito_object['_adaptive_threshold']:
-            f.write(f"MitoGraph {mitograph_version} [Adaptive Algorithm]\n")
-        else:
-            f.write(f"MitoGraph {mitograph_version}\n")
-        
-        # Write folder path
-        f.write(f"Folder: {mito_object['Folder']}\n")
-        
-        # Write block size if adaptive thresholding is enabled
-        if mito_object['_adaptive_threshold']:
-            f.write(f"NBlocks: {mito_object['_nblks']}\n")
-        
-        # Write pixel sizes
-        f.write(f"Pixel size: -xy {_dxy:.4f}um, -z {_dz:.4f}um\n")
-        
-        # Write tubule radius
-        f.write(f"Average tubule radius: -r {_rad:.4f}um\n")
-        
-        # Write scales
-        f.write(f"Scales: -scales {mito_object['_sigmai']:.2f}")
-        sigma = mito_object['_sigmai'] + mito_object['_dsigma']
-        while sigma < mito_object['_sigmaf'] + 0.5 * mito_object['_dsigma']:
-            f.write(f" {sigma:.2f}")
-            sigma += mito_object['_dsigma']
-        f.write("\n")
-        
-        # Write post-divergence threshold
-        f.write(f"Post-divergence threshold: -threshold {_div_threshold:.5f}\n")
-        
-        # Write input type
-        f.write(f"Input type: {mito_object['Type']}\n")
-        
-        # Write analyze and binary input flags
-        f.write(f"Analyze: {_t if mito_object['_analyze'] else _f}\n")
-        f.write(f"Binary input: {_t if mito_object['_binary_input'] else _f}\n")
-        
-        # Write current timestamp
-        f.write(f"{time.ctime(time.time())}\n")
-
+            for f in os.listdir(folder)
+            if f.endswith(extension) and '_skeleton' not in f and '_surface' not in f ]
 
 def convertToNumpyArray(image_data):
+    '''
+    Get the numpy array from the pyvista object and flip the y-axis
+    '''
     # Access the scalars from the ImageData
     keys = image_data.point_data.keys()
     # Check if any scalar array exists
@@ -248,25 +54,7 @@ def convertToNumpyArray(image_data):
 
     # Convert to NumPy array
     numpy_array = scalars.reshape(image_data.dimensions[::-1])  # Reshape according to the image dimensions
-
     return numpy_array[:, ::-1, :]
-
-def convertToPloyData(image):
-    # Step 2: Convert the binary numpy array to a PyVista structured grid
-    # Get the indices of the non-zero elements (i.e., where the binary image is True)
-    pvUniformGrid = pv.wrap(image.transpose(2, 1, 0))
-
-    # Create a points array from the indices (z, y, x) format
-    # points = np.vstack((z_indices, y_indices, x_indices)).T
-    return pvUniformGrid.extract_surface()
-
-def scale_polydata(poly_data, mitoObject):
-    points = poly_data.points
-    scaled_points = points.copy()  # Create a copy of the original points
-    scaled_points[:, 0] = _dxy * (points[:, 0] + mitoObject.Ox)  # Scale x-coordinates
-    scaled_points[:, 1] = _dxy * (points[:, 1] + mitoObject.Oy)  # Scale y-coordinates
-    scaled_points[:, 2] = _dz * (points[:, 2] + mitoObject.Oz)   # Scale z-coordinates
-    poly_data.points = scaled_points  # Update points in PolyData
 
 def setOrigin(image_data, mitoObject):
     # Store the original origin
@@ -276,82 +64,10 @@ def setOrigin(image_data, mitoObject):
     # Shift the points to the new origin (0,0,0)
     image_data.origin = (0.0, 0.0, 0.0)
 
-def map_image_intensity(skeleton: pv.PolyData, image_data, nneigh: int):
-    # Get image dimensions
-    dim = image_data.dimensions
-
-    # Get the skeleton points and round them to grid coordinates
-    points = skeleton.points
-    scaled_points = points / np.array([_dxy, _dxy, _dz])
-    rounded_points = np.round(scaled_points).astype(int)
-
-    # Initialize the intensity array
-    intensities = np.zeros(len(rounded_points))
-
-    # Neighbors offset arrays (assuming they are defined similarly to the original code)
-    # ssdx_sort, ssdy_sort, and ssdz_sort should be defined as 1D NumPy arrays
-    offsets = np.array(list(zip(ssdx_sort[:nneigh], ssdy_sort[:nneigh], ssdz_sort[:nneigh])))
-
-    # Calculate intensity for each point in the skeleton
-    for idx, (x, y, z) in enumerate(rounded_points):
-        # Create an array of neighbor coordinates
-        neighbor_coords = offsets + np.array([x, y, z])
-
-        # Filter neighbors that are within bounds
-        valid_neighbors = (
-            (neighbor_coords[:, 0] >= 0) & (neighbor_coords[:, 0] < dim[0]) &
-            (neighbor_coords[:, 1] >= 0) & (neighbor_coords[:, 1] < dim[1]) &
-            (neighbor_coords[:, 2] >= 0) & (neighbor_coords[:, 2] < dim[2])
-        )
-
-        # Extract valid neighbor coordinates
-        valid_neighbor_coords = neighbor_coords[valid_neighbors]
-
-        # Extract intensity values from image data
-        if valid_neighbor_coords.size > 0:
-            intensities[idx] = np.mean([
-                image_data.GetScalarComponentAsDouble(x, y, z, 0)
-                for x, y, z in valid_neighbor_coords
-            ])
-
-    # Set the intensity array as a point data array in the skeleton
-    skeleton.point_data['Intensity'] = intensities
-
-def write_skeleton_to_txt(skeleton: pv.PolyData, mito_object: MitoObject):
-    # Retrieve the point data arrays for Width and Intensity
-    width_array = skeleton.point_data["Width"]
-    intensity_array = skeleton.point_data["Intensity"]
-
-    # Open a file to write the data
-    with open(f"{mito_object.FileName}.txt", "w") as fw:
-        # Write the header
-        fw.write("line_id\tpoint_id\tx\ty\tz\twidth_(um)\tpixel_intensity\n")
-
-        # Iterate through the cells (lines) and their points
-        for edge in range(skeleton.n_cells):
-            cell = skeleton.cells[edge]
-            for id in range(len(cell)):
-                p = cell[id]  # Point ID in the cell
-                point = skeleton.points[p]  # Get the point coordinates
-                # Write the data for the point
-                fw.write(f"{edge}\t{id}\t{point[0]:.5f}\t{point[1]:.5f}\t{point[2]:.5f}\t"
-                          f"{width_array[p]:.5f}\t{intensity_array[p]:.5f}\n")
-
-def saveTIFFFile(VSS):
-    """
-        Convert to npuint8 by normalizing
-    """
-    tiffImg = (((VSS - VSS.min())/(VSS.max() - VSS.min()))*255.0).astype(np.uint8)
-    tiffImg_pv = pv.wrap(tiffImg)
-    print(type(tiffImg_pv))
-    io.imsave("Vesselness_Py.tif", tiffImg)
-
-
 def multiscale_vesselness(mitoObject):
     Image = None
     Dim = None
 
-    start_time = time.time()
     if mitoObject.Type == "TIF":
         # Loading multi-paged TIFF file using scikit-image
         try:
@@ -409,70 +125,9 @@ def multiscale_vesselness(mitoObject):
     else:
         print("Format not recognized.")
         return -1
-
-    print("Reading the image Time taken ...........:", (time.time() - start_time) * 1000)
-    # Conversion 16-bit to 8-bit
-    Image = convert_16bit_to_8bit(Image)
-    Dim = Image.shape
-    print("Converted to 8 bit:", Dim)
-
     
-    if not mitoObject._binary_input:
-        start_time = time.time()
-        # Vesselness and Divergence Calculation
-        VSSS = np.zeros_like(Image)
-        for sigma in np.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma):
-            AUX1, _, _ = get_vesselness(sigma, Image, mitoObject)
-            VSSS = np.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
-
-        ImageEnhanced = get_divergence_filter(VSSS)
-
-        ImageEnhanced = clear_image_boundaries(ImageEnhanced)
-        
-        Volume, component_sizes, ncc = label_connected_components(ImageEnhanced, _div_threshold)
-        # Iterate over the labeled volume and remove small components
-        for component_label, size in enumerate(component_sizes):  # Labels start from 1 (0 is background)
-            if size <= 5:
-                # Set all voxels of this component to 0
-                ImageEnhanced[Volume == component_label] = 0
-        
-        print("Number of components : ", ncc, " Total sizes : ", component_sizes)
-        
-        # BINARIZATION
-        Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
-
-        if _improve_skeleton_quality:
-            Binary = fill_holes(Binary)
-
-        # Exporting segmented image
-        if _export_image_binary:
-            io.imsave(mitoObject.FileName+".tif", Binary)
-
-        # Max Projection and Surface Extraction
-        export_max_projection(Binary, mitoObject)
-        # surface = extract_surface_from_image(Binary, mitoObject._div_threshold)
-        print("Converting to binary Time taken ...........:", (time.time() - start_time) * 1000)
-        # Saving the surface as PolyData
-        # surface.save(mitoObject.FileName + "_mitosurface.vtk")
-        # surface = get_iso_counters(convertToPloyData(ImageEnhanced), _div_threshold)
-    else:
-        Binary = Image.deep_copy()
-        # surface = get_iso_counters(convertToPloyData(Binary), 0.5)
-    
-    
-    # surface = convertToPloyData(surface)
-    # scale_polydata(surface, mitoObject)
-    # savePolyData(surface, mitoObject)
-    # surface.save(mitoObject.FileName + ".vtk")
-    #  Thinning skeleton function directly use scipy skeleton
-    skeleton = skeletonize(Binary, method="lee")
-    # skeleton = convertToPloyData(skeleton)
-    
-    # skeleton = skeleton.clean()
-    # # For now we avoid the graph analyzer code ----------------->
-    # start_time = time.time()
-    # scale_polydata(skeleton, mitoObject)
-
+    thinning3D(Image, mitoObject, _dxy, _dz, _div_threshold, _improve_skeleton_quality, _export_image_binary)
+    # We still haven't smoothed the coordinates
     # estimate_tubule_width(skeleton, surface, mitoObject)
     # estimate_tubule_length(skeleton)
     # print("Estimating Length Time taken ...........:", (time.time() - start_time) * 1000)
@@ -521,6 +176,8 @@ def parse_arguments():
     return parser.parse_args()
 
 def main():
+
+    start_time = time.time()
     # Set most of these in mitobject itself. Will be helpful later
     global _rad, _dxy, _dz, _export_graph_files, _export_image_binary, _export_image_resampled
     global _scale_polydata_before_save, _export_nodes_label, _div_threshold, _checkonly, _resample
@@ -570,12 +227,12 @@ def main():
     print(f"{len(Files)} files found. MitoGraph is running...")
 
 
-    for file in tqdm(Files):
+    for file in Files:
             mitoObject.attributes.clear()
             mitoObject.FileName = file
-            print("Parsing success, ", mitoObject)
             if args.checkonly:
-                export_detailed_max_projection(mitoObject)
+                pass
+                # export_detailed_max_projection(mitoObject)    --> Needs implementation
             else:
                 multiscale_vesselness(mitoObject)
                 # dump_results(mitoObject)
@@ -585,6 +242,7 @@ def main():
                 pass
                 #RunGraphAnalysis(file) --->Needs implementation
 
+    print("Converting to binary Time taken ...........:", (time.time() - start_time) * 1000)
     print("Process complete. Exiting MitoGraph...")
 
 if __name__ == "__main__":

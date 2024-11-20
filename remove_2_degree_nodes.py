@@ -4,11 +4,21 @@ def create_junction_graph_with_heap(original_graph, N, node_gap=2):
     # Step 1: Create a min-heap of the first N vertices based on their degree
     # junctions = [(original_graph.degree(v), v) for v in range(N)]
     junctions = [(original_graph.degree(v.index), v.index) for v in original_graph.vs if v["junction"]]
+    N = len(junctions)
     frame_segment_nodes = []
     
     # Step 2: Create a new graph with N vertices (the junctions)
     classic_graph = ig.Graph(directed=False)
     classic_graph.add_vertices(N)
+
+    # --------------------------------------------------------------------
+    # We can uncomment this to get all met data about vertices
+    # classic_graph.vs["coordinate"] = original_graph.vs["coordinate"][:N]
+    # classic_graph.vs["index"] = original_graph.vs["index"][:N]
+    # classic_graph.vs["intensity"] = original_graph.vs["intensity"][:N]
+    # classic_graph.vs["width"] = original_graph.vs["width"][:N]
+    # ---------------------------------------------------------------------
+
     # added_edges = set()  # To track added edges and avoid duplicates
     visited = set()  # To track visited vertices for DFS
     current_junc_index = 0

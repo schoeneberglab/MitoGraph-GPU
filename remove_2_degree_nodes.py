@@ -1,95 +1,86 @@
 import igraph as ig
 
-def remove_degree_two_preserve_paths(graph):
-    """
-    Removes degree-2 vertices while maintaining connectivity and summing path weights.
+def create_junction_graph_with_heap(original_graph, N, node_gap=2):
+    # Step 1: Create a min-heap of the first N vertices based on their degree
+    # junctions = [(original_graph.degree(v), v) for v in range(N)]
+    junctions = [(original_graph.degree(v.index), v.index) for v in original_graph.vs if v["junction"]]
+    frame_segment_nodes = []
     
-    Parameters:
-        graph (igraph.Graph): Input graph with 'weight' edge attribute
+    # Step 2: Create a new graph with N vertices (the junctions)
+    classic_graph = ig.Graph(directed=False)
+    classic_graph.add_vertices(N)
+    # added_edges = set()  # To track added edges and avoid duplicates
+    visited = set()  # To track visited vertices for DFS
+    current_junc_index = 0
+    
+    # Step 3: Process vertices in the heap
+    while current_junc_index < len(junctions):
+        deg, vertex = junctions[current_junc_index] # Get the vertex and explore all edges from this junction first
+        if deg <= 0:
+            current_junc_index += 1
+            continue 
+        else:
+            junctions[current_junc_index] = (deg - 1, vertex)
         
-    Returns:
-        igraph.Graph: New graph without degree-2 vertices, preserving connectivity
-    """
-    # Ensure we have weights
-    if 'weight' not in graph.edge_attributes():
-        graph.es['weight'] = [1.0] * graph.ecount()
-    
-    # Get non-degree-2 vertices
-    important_vertices = [v.index for v in graph.vs if graph.degree(v.index) != 2]
-    
-    # Get all shortest paths between important vertices
-    new_edges = set()
-    for i, start in enumerate(important_vertices):
-        # Only need to check paths to vertices we haven't processed yet
-        paths = graph.get_all_shortest_paths(
-            start,
-            to=important_vertices[i+1:],
-            weights='weight'
-        )
-        
-        for path in paths:
-            if len(path) > 1:  # If there's a path
-                # Calculate total weight along the path
-                path_weight = sum(
-                    graph.es[graph.get_eid(path[j], path[j+1])]['weight']
-                    for j in range(len(path)-1)
-                )
-                # Add edge with total path weight
-                # Sort vertices to avoid duplicates
-                edge = tuple(sorted([path[0], path[-1]]) + [path_weight])
-                new_edges.add(edge)
-    
-    # Create new graph with important vertices
-    new_graph = ig.Graph(len(important_vertices))
-    
-    # Create mapping for easier reference
-    vertex_map = {old: new for new, old in enumerate(important_vertices)}
-    
-    # Add edges with weights
-    if new_edges:
-        edges = [(vertex_map[e[0]], vertex_map[e[1]]) for e in new_edges]
-        weights = [e[2] for e in new_edges]
-        new_graph.add_edges(edges)
-        new_graph.es['weight'] = weights
-    
-    return new_graph, {v: important_vertices[v] for v in range(len(important_vertices))}
+        stack = [(vertex, 0)]  # Stack for DFS with (current_vertex, accumulated_distance, sequence_no)
+        # We will not add junctions in visited. Junctions addition will depend on degree of the junction
+        segment_nodes = [vertex]
+        seq_no = 1
+        prev_vertex = -1
+        while stack:
+            # print("Stack Running : ", stack)
+            current_vertex, current_distance = stack.pop()
+            neighbor = None
+            # Iterate over neighbors
+            for n_vertex in original_graph.neighbors(current_vertex):
+                # If the neighbor is already visited, skip it
+                if n_vertex != current_vertex and n_vertex not in visited and prev_vertex != n_vertex:
+                    neighbor = n_vertex
+                    break
 
-# Example and testing
-def test_with_example():
-    # Create test graph
-    g = ig.Graph()
-    g.add_vertices(7)
+            if neighbor == None:
+                print("This could be a noisy loop....Removing it. Not adding it to frame segments and classical graph")
+                break
+            # Accumulate distance (assuming edge weights are stored in 'weight' attribute)
+            edge_weight = original_graph.es[original_graph.get_eid(current_vertex, neighbor)]['distance']
+            total_distance = current_distance + edge_weight
+            
+            
+            # If the neighbor is a junction and a new edge, add to the new graph
+            if neighbor < N:
+                # edge = tuple((vertex, neighbor))  # Use sorted tuple to avoid duplicates
+                # if edge not in added_edges:
+                classic_graph.add_edge(vertex, neighbor, distance=total_distance)
+                # added_edges.add(edge)
+                junctions[neighbor] = (junctions[neighbor][0] - 1, neighbor)
+                segment_nodes.append(neighbor)
+                frame_segment_nodes.append(segment_nodes)
+                break
+            else:
+                # Mark the neighbor as visited
+                visited.add(neighbor)
+                prev_vertex = current_vertex
+                # Otherwise, continue the traversal
+                if seq_no % (1 + node_gap) == 0:
+                    segment_nodes.append(neighbor)
+                seq_no += 1
+                stack.append((neighbor, total_distance))
     
-    # Create edges where vertices 2, 4, 5 have degree 2
-    edges = [
-        (0, 1, 2.0),   # Direct connection
-        (1, 2, 3.0),   # Through degree-2 vertex 2
-        (2, 3, 2.0),   # to vertex 3
-        (3, 4, 1.0),   # Through degree-2 vertex 4
-        (4, 5, 2.0),   # and degree-2 vertex 5
-        (5, 6, 3.0),   # to vertex 6
-        (0, 6, 10.0)   # Alternative direct path
-    ]
-    
-    g.add_edges([(e[0], e[1]) for e in edges])
-    g.es['weight'] = [e[2] for e in edges]
-    
-    print("Original graph:")
-    print("Vertices:", g.vcount())
-    print("Edges:", g.get_edgelist())
-    print("Weights:", g.es['weight'])
-    print("Degrees:", g.degree())
-    
-    # Remove degree-2 vertices
-    new_g, mapping = remove_degree_two_preserve_paths(g)
-    
-    print("\nReduced graph:")
-    print("Vertices:", new_g.vcount())
-    print("Edges:", new_g.get_edgelist())
-    print("Weights:", new_g.es['weight'])
-    print("Mapping to original vertices:", mapping)
-    
-    return g, new_g, mapping
+    return classic_graph, frame_segment_nodes
 
-if __name__ == "__main__":
-    orig_g, reduced_g, mapping = test_with_example()
+if __name__ == '__main__':
+    # Example usage
+    original_graph = ig.Graph(edges=[(0, 5), (5, 24), (24, 25), (25, 1),
+                                    (0, 6), (6, 4), (4, 7), (7, 2),
+                                    (4, 8), (8, 9), (9, 10), (10, 2),
+                                    (0,11), (11, 12), (12, 13), (13, 3),
+                                    (0, 14), (14, 15), (15, 16), (16, 17), (17, 18), (18, 19), (19, 0),
+                                    (2, 20), (20, 21), (21, 22), (22, 23), (23, 2)], directed=False)
+    original_graph.es['distance'] = [1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2, 3]  # Example weights
+    N = len(original_graph.vs)
+    M = 5
+    original_graph.vs["junction"] = [True] * M + [False] * (N - M)
+    classic_graph, segment_nodes = create_junction_graph_with_heap(original_graph, 5)
+    print(classic_graph)
+    print(classic_graph.es['distance'])
+    print(segment_nodes)

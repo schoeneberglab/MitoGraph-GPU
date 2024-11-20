@@ -32,6 +32,59 @@ _improve_skeleton_quality = True
 # ssdy_sort = [0, 0, -1, 0, 1, 0, 0, -1, 0, 1, -1, -1, 1, 1, 0, -1, 0, 1, -1, -1, 1, 1, -1, -1, 1, 1]
 # ssdz_sort = [-1, 0, 0, 0, 0, 1, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, -1, -1, -1, -1, 1, 1, 1, 1]
 
+def dump_results(mito_object: MitoObject):
+    # Saving network attributes in the individual file
+    with open(f"{mito_object.FileName}.mitograph", "w") as findv:
+        # Write attribute names
+        findv.write("\t".join(attr.name for attr in mito_object.attributes) + "\n")
+        # Write attribute values with five decimal places
+        findv.write("\t".join(f"{attr.value:.5f}" for attr in mito_object.attributes) + "\n")
+
+    # Also printing on the screen
+    # print(f"{mito_object.FileName}\t[done]")
+
+def export_config_file(mito_object: MitoObject):
+    _t = "[True]"
+    _f = "[False]"
+
+    # Open the config file for writing
+    with open(f"{mito_object.Folder}/mitograph.config", "w") as f:
+        # Write header with version and algorithm info
+        if mito_object._adaptive_threshold:
+            f.write(f"MitoGraph {MITOGRAPH_VERSION} [Adaptive Algorithm]\n")
+        else:
+            f.write(f"MitoGraph {MITOGRAPH_VERSION}\n")
+
+        # Write folder info
+        f.write(f"Folder: {mito_object.Folder}\n")
+
+        # Conditional writing based on adaptive threshold setting
+        if mito_object._adaptive_threshold:
+            f.write(f"NBlocks: {mito_object._nblks}\n")
+
+        # Write pixel size, radius, and scales
+        f.write(f"Pixel size: -xy {mito_object._dxy:.4f}um, -z {mito_object._dz:.4f}um\n")
+        f.write(f"Average tubule radius: -r {mito_object._rad:.4f}um\n")
+
+        # Write scales
+        f.write(f"Scales: -scales {mito_object._sigmai:.2f}")
+        sigma = mito_object._sigmai + mito_object._dsigma
+        while sigma < mito_object._sigmaf + 0.5 * mito_object._dsigma:
+            f.write(f" {sigma:.2f}")
+            sigma += mito_object._dsigma
+        f.write("\n")
+
+        # Write post-divergence threshold
+        f.write(f"Post-divergence threshold: -threshold {mito_object._div_threshold:.5f}\n")
+
+        # Write input type, analyze, and binary input flags
+        f.write(f"Input type: {mito_object.Type}\n")
+        f.write(f"Analyze: {_t if mito_object._analyze else _f}\n")
+        f.write(f"Binary input: {_t if mito_object._binary_input else _f}\n")
+
+        # Write the current timestamp
+        f.write(f"{time.ctime()}\n")
+
 def ScanFolderForThisExtension(folder, extension):
     """
     Get all the files within a folder with extension provided
@@ -192,6 +245,10 @@ def main():
         _sigmai=args.scales[0],
         _sigmaf=args.scales[1],
         _nsigma=args.scales[2],
+        _dxy=args.xy,
+        _dz=args.z,
+        _rad=args.rad,
+        _div_threshold=args.threshold,
         _adaptive_threshold=args.adaptive is not None,
         _nblks=args.adaptive if args.adaptive else 3,
         _binary_input=args.binary,
@@ -235,8 +292,8 @@ def main():
                 # export_detailed_max_projection(mitoObject)    --> Needs implementation
             else:
                 multiscale_vesselness(mitoObject)
-                # dump_results(mitoObject)
-                # export_config_file(mitoObject)
+                dump_results(mitoObject)
+                export_config_file(mitoObject)
 
             if mitoObject._analyze:
                 pass

@@ -16,6 +16,10 @@ class MitoObject:
     Ox: float = 0.0
     Oy: float = 0.0
     Oz: float = 0.0
+    _dxy: float = 0.111
+    _dz: float = 0.111
+    _rad: float = 0.150
+    _div_threshold: float = 0.1666667
     _sigmai: float = 1.00
     _sigmaf: float = 1.50
     _dsigma: float = 0.0

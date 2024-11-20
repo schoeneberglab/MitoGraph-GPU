@@ -1,7 +1,6 @@
 .vscode/
 **__pycache__
 temp.ipynb
-data/
+data*/
 yes_cells/
-data2/
 *.zip

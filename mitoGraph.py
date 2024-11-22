@@ -117,7 +117,7 @@ def setOrigin(image_data, mitoObject):
     # Shift the points to the new origin (0,0,0)
     image_data.origin = (0.0, 0.0, 0.0)
 
-def multiscale_vesselness(mitoObject):
+def multiscale_vesselness(mitoObject, gpu_id):
     Image = None
     Dim = None
 
@@ -179,7 +179,7 @@ def multiscale_vesselness(mitoObject):
         print("Format not recognized.")
         return -1
     
-    thinning3D(Image, mitoObject, _dxy, _dz, _div_threshold, _improve_skeleton_quality, _export_image_binary)
+    thinning3D(Image, mitoObject, gpu_id, _dxy, _dz, _div_threshold, _improve_skeleton_quality, _export_image_binary)
     # We still haven't smoothed the coordinates
     # estimate_tubule_width(skeleton, surface, mitoObject)
     # estimate_tubule_length(skeleton)
@@ -225,6 +225,7 @@ def parse_arguments():
     parser.add_argument("-binary", action="store_true", help="Use binary input")
     parser.add_argument("-resample", type=float, default=_resample, help="Resample value")
     parser.add_argument("-analyze", action="store_true", help="Analyze flag")
+    parser.add_argument("-gpu_id", default=0, type=int, help="On which node GPU we want to run")
     
     return parser.parse_args()
 
@@ -268,6 +269,7 @@ def main():
     _checkonly = args.checkonly
     _resample = args.resample
     _improve_skeleton_quality = args._improve_skeleton_quality
+    gpu_id = args.gpu_id
 
 
     # Input validation
@@ -291,7 +293,7 @@ def main():
                 pass
                 # export_detailed_max_projection(mitoObject)    --> Needs implementation
             else:
-                multiscale_vesselness(mitoObject)
+                multiscale_vesselness(mitoObject, gpu_id)
                 dump_results(mitoObject)
                 export_config_file(mitoObject)
 

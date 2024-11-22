@@ -902,74 +902,75 @@ def generating_graph(original_img, skeleton, _dxy, _dz, _ox, _oy, _oz):
     return points.get(), edges.get(), edge_weight.get(), intensities.get(), None, None, labels
 
 
-def thinning3D(image_cpu, mitoObject, _dxy, _dz, _div_threshold=0.1666667, _improve_skeleton_quality=True, _export_image_binary=False):
-    global IMAGE_SHAPE
-    IMAGE_SHAPE = image_cpu.shape
-    original_image = cp.asarray(image_cpu)
-    # Conversion 16-bit to 8-bit
-    Image = convert_16bit_to_8bit(original_image)
-    
-    if not mitoObject._binary_input:
-        # Vesselness and Divergence Calculation
-        VSSS = cp.zeros_like(Image)
-        for sigma in cp.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma):
-            AUX1, _, _ = get_vesselness(sigma, Image, mitoObject)
-            VSSS = cp.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
-
-        ImageEnhanced = get_divergence_filter(VSSS)
-
-        ImageEnhanced = clear_image_boundaries(ImageEnhanced)
+def thinning3D(image_cpu, mitoObject, gpu_id, _dxy, _dz, _div_threshold=0.1666667, _improve_skeleton_quality=True, _export_image_binary=False):
+    with cp.cuda.Device(gpu_id):
+        global IMAGE_SHAPE
+        IMAGE_SHAPE = image_cpu.shape
+        original_image = cp.asarray(image_cpu)
+        # Conversion 16-bit to 8-bit
+        Image = convert_16bit_to_8bit(original_image)
         
-        Volume, component_sizes, _ = label_connected_components(ImageEnhanced, _div_threshold)
-        # Iterate over the labeled volume and remove small components
-        for component_label, size in enumerate(component_sizes):  # Labels start from 1 (0 is background)
-            if size <= 5:
-                # Set all voxels of this component to 0
-                ImageEnhanced[Volume == component_label] = 0
+        if not mitoObject._binary_input:
+            # Vesselness and Divergence Calculation
+            VSSS = cp.zeros_like(Image)
+            for sigma in cp.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma):
+                AUX1, _, _ = get_vesselness(sigma, Image, mitoObject)
+                VSSS = cp.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
+
+            ImageEnhanced = get_divergence_filter(VSSS)
+
+            ImageEnhanced = clear_image_boundaries(ImageEnhanced)
+            
+            Volume, component_sizes, _ = label_connected_components(ImageEnhanced, _div_threshold)
+            # Iterate over the labeled volume and remove small components
+            for component_label, size in enumerate(component_sizes):  # Labels start from 1 (0 is background)
+                if size <= 5:
+                    # Set all voxels of this component to 0
+                    ImageEnhanced[Volume == component_label] = 0
+            
+            # print("Number of components : ", ncc, " Total sizes : ", component_sizes)
+            
+            # BINARIZATION
+            Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
+
+            if _improve_skeleton_quality:
+                Binary = fill_holes(Binary)
+
+            Binary = Binary.get()
+            surface = generate_surface(ImageEnhanced.get(), mitoObject, _dxy, _dz, _div_threshold)
+            # Exporting segmented image
+            if _export_image_binary:
+                io.imsave(mitoObject.FileName+".tif", Binary)
+        else:
+            Binary = Image.get()
+            surface = generate_surface(Binary, mitoObject, _dxy, _dz, 0.5)
+
+        # surface_cpu = Binary.get() #Convert this to polydata later to save the surface
+        skeleton_cpu = skeletonize(Binary, method="lee")
+        coordinates, edges, edge_weight, intensity, classical_edges, classical_dist, n_junctions = generating_graph(original_image, cp.asarray(skeleton_cpu), _dxy, _dz, mitoObject.Ox, mitoObject.Oy, mitoObject.Oz)
+
+        mitoObject.attributes.append(Attribute("Volume from voxels ", len(numpy.argwhere(Binary > 0)) * _dxy * _dxy * _dz))
+        widths = estimate_tubule_width(coordinates, surface, mitoObject)
+        get_volume_from_skeleton_length_and_width(edges, edge_weight, widths, mitoObject)
+        # classical_g = ig.Graph(n=labels, edges=classical_edges, directed=False)
+        #  # Set vertex properties using numpy arrays directly
+        # classical_g.vs['coordinate'] = coordinates[:labels]  # Storing the entire 3D coordinates as a numpy array
+        # classical_g.vs['intensity'] = intensity[:labels]  # Intensity values
+        # classical_g.vs['index'] = numpy.arange(labels)  # Index as a numpy array
+        # classical_g.es['distance'] = classical_dist
+
+        g = ig.Graph(n=len(coordinates), edges=edges, directed=False)
+        # Set vertex properties using numpy arrays directly
+        g.vs['coordinate'] = coordinates  # Storing the entire 3D coordinates as a numpy array
+        g.vs['intensity'] = intensity  # Intensity values
+        g.vs['index'] = numpy.arange(len(coordinates))  # Index as a numpy array
+        g.es['distance'] = edge_weight
+        g.vs['width'] = widths
+        g.vs["junction"] = [True] * n_junctions + [False] * (len(coordinates) - n_junctions)
+
+        export_max_projection(img_as_ubyte(Binary), mitoObject)
         
-        # print("Number of components : ", ncc, " Total sizes : ", component_sizes)
-        
-        # BINARIZATION
-        Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
-
-        if _improve_skeleton_quality:
-            Binary = fill_holes(Binary)
-
-        Binary = Binary.get()
-        surface = generate_surface(ImageEnhanced.get(), mitoObject, _dxy, _dz, _div_threshold)
-        # Exporting segmented image
-        if _export_image_binary:
-            io.imsave(mitoObject.FileName+".tif", Binary)
-    else:
-        Binary = Image.get()
-        surface = generate_surface(Binary, mitoObject, _dxy, _dz, 0.5)
-
-    # surface_cpu = Binary.get() #Convert this to polydata later to save the surface
-    skeleton_cpu = skeletonize(Binary, method="lee")
-    coordinates, edges, edge_weight, intensity, classical_edges, classical_dist, n_junctions = generating_graph(original_image, cp.asarray(skeleton_cpu), _dxy, _dz, mitoObject.Ox, mitoObject.Oy, mitoObject.Oz)
-
-    mitoObject.attributes.append(Attribute("Volume from voxels ", len(numpy.argwhere(Binary > 0)) * _dxy * _dxy * _dz))
-    widths = estimate_tubule_width(coordinates, surface, mitoObject)
-    get_volume_from_skeleton_length_and_width(edges, edge_weight, widths, mitoObject)
-    # classical_g = ig.Graph(n=labels, edges=classical_edges, directed=False)
-    #  # Set vertex properties using numpy arrays directly
-    # classical_g.vs['coordinate'] = coordinates[:labels]  # Storing the entire 3D coordinates as a numpy array
-    # classical_g.vs['intensity'] = intensity[:labels]  # Intensity values
-    # classical_g.vs['index'] = numpy.arange(labels)  # Index as a numpy array
-    # classical_g.es['distance'] = classical_dist
-
-    g = ig.Graph(n=len(coordinates), edges=edges, directed=False)
-    # Set vertex properties using numpy arrays directly
-    g.vs['coordinate'] = coordinates  # Storing the entire 3D coordinates as a numpy array
-    g.vs['intensity'] = intensity  # Intensity values
-    g.vs['index'] = numpy.arange(len(coordinates))  # Index as a numpy array
-    g.es['distance'] = edge_weight
-    g.vs['width'] = widths
-    g.vs["junction"] = [True] * n_junctions + [False] * (len(coordinates) - n_junctions)
-
-    export_max_projection(img_as_ubyte(Binary), mitoObject)
-    
-    g.write_pickle(mitoObject.FileName + "_full_graph.pkl")
-    # classical_g.write_pickle(mitoObject.FileName + "_classical_graph.pkl")
-    surface.save(mitoObject.FileName + "_surface.vtk")
-    io.imsave(mitoObject.FileName + "_skeleton.tif",img_as_ubyte(skeleton_cpu))
+        g.write_pickle(mitoObject.FileName + "_full_graph.pkl")
+        # classical_g.write_pickle(mitoObject.FileName + "_classical_graph.pkl")
+        surface.save(mitoObject.FileName + "_surface.vtk")
+        io.imsave(mitoObject.FileName + "_skeleton.tif",img_as_ubyte(skeleton_cpu))

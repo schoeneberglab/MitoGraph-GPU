@@ -1,6 +1,6 @@
 import igraph as ig
 
-def create_junction_graph_with_heap(original_graph, N, node_gap=2):
+def create_junction_graph_with_heap(original_graph, node_gap=2):
     # Step 1: Create a min-heap of the first N vertices based on their degree
     # junctions = [(original_graph.degree(v), v) for v in range(N)]
     junctions = [(original_graph.degree(v.index), v.index) for v in original_graph.vs if v["junction"]]
@@ -90,7 +90,7 @@ if __name__ == '__main__':
     N = len(original_graph.vs)
     M = 5
     original_graph.vs["junction"] = [True] * M + [False] * (N - M)
-    classic_graph, segment_nodes = create_junction_graph_with_heap(original_graph, 5)
+    classic_graph, segment_nodes = create_junction_graph_with_heap(original_graph)
     print(classic_graph)
     print(classic_graph.es['distance'])
     print(segment_nodes)

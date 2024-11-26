@@ -419,12 +419,12 @@ def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
     pad_x = nblks - dim[2] % nblks if dim[2] % nblks > 0 else 0
     pad_y = nblks - dim[1] % nblks if dim[1] % nblks > 0 else 0
     padded_forbeius_norm = cp.pad(frobenius_norm, ((0, 0), (0, pad_y), (0, pad_x)))
-
+    
     dims_norm = padded_forbeius_norm.shape
     padded_forbeius_norm = padded_forbeius_norm.reshape(dims_norm[0], nblks, dims_norm[1] // nblks, nblks, dims_norm[2] // nblks)
 
-    # Update FThresh using Fro values
-    FThresh = cp.maximum(padded_forbeius_norm, axis=(2, 4))
+    # Update FThresh using Fro value
+    FThresh = cp.max(padded_forbeius_norm, axis=(2, 4))
 
     # Step 9: Normalize FThresh
     FThresh = cp.sqrt(FThresh)
@@ -439,11 +439,11 @@ def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
     frobneigh = convolve(frobenius_norm, structure, output=frobenius_norm.dtype, mode="constant")
 
     # Apply region-based thresholding
-    block_x = (nblks * cp.arange(dim[2])[:, None, None] / dim[2]).astype(int)
-    block_y = (nblks * cp.arange(dim[1])[None, :, None] / dim[1]).astype(int)
-
+    block_x = (nblks * cp.arange(dim[2])[:, None] / dim[2]).astype(int)
+    block_y = (nblks * cp.arange(dim[1])[None, :] / dim[1]).astype(int)
+    # print(block_x.shape, block_y.shape)
     # Convert blocks back to a linear index for L1, L2, L3
-    threshold_mask = frobneigh < FThresh[cp.arange(dim[2]), block_y, block_x]
+    threshold_mask = frobneigh < FThresh[:, block_y, block_x]
     
     L1[threshold_mask] = 0.0
     L2[threshold_mask] = 0.0
@@ -467,7 +467,7 @@ def get_vesselness(sigma, image_data, mitoObject):
     
     # Check if adaptive threshold is enabled and compute Hessian eigenvalues
     if mitoObject._adaptive_threshold:
-        L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius_z_threshold(sigma, image_data, mitoObject._nblks)
+        L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius_z_threshold(image_data, sigma, mitoObject._nblks)
     else:
         L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius(image_data, sigma)
     

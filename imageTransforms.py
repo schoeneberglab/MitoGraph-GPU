@@ -318,7 +318,7 @@ def get_image_derivative_discrete(image, direction):
     return derivative
 
 
-def compute_hessian_eigenvalues_and_frobenius(image, sigma):
+def compute_hessian_eigenvalues_and_frobenius(image, sigma, adaptive=False):
     """
     Compute the Hessian matrix, eigenvalues, and Frobenius norm for each voxel
     in the image using Gaussian smoothing and get_image_derivative_discrete filters, all in a single
@@ -400,18 +400,19 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma):
     L1, L2, L3 = eigenvalues[..., 0], eigenvalues[..., 1], eigenvalues[..., 2]
     
     # Step 8: Apply Frobenius norm threshold to the eigenvalues
-    frob_thresh = cp.sqrt(frobenius_norm.max())
-    mask = frobenius_norm < frob_thresh
-    L1[mask] = 0.0
-    L2[mask] = 0.0
-    L3[mask] = 0.0
+    if not adaptive:
+        frob_thresh = cp.sqrt(frobenius_norm.max())
+        mask = frobenius_norm < frob_thresh
+        L1[mask] = 0.0
+        L2[mask] = 0.0
+        L3[mask] = 0.0
 
     return L1, L2, L3, frobenius_norm
 
 
 def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
     dim = image.shape
-    L1, L2, L3, frobenius_norm = compute_hessian_eigenvalues_and_frobenius(image, sigma)
+    L1, L2, L3, frobenius_norm = compute_hessian_eigenvalues_and_frobenius(image, sigma, adaptive=True)
     
     # Step 7: Create FThresh array
     FThresh = cp.zeros((dim[0], nblks, nblks))
@@ -439,9 +440,10 @@ def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
     frobneigh = convolve(frobenius_norm, structure, output=frobenius_norm.dtype, mode="constant")
 
     # Apply region-based thresholding
-    block_x = (nblks * cp.arange(dim[2])[:, None] / dim[2]).astype(int)
-    block_y = (nblks * cp.arange(dim[1])[None, :] / dim[1]).astype(int)
+    block_x = ((nblks * cp.arange(dim[2]))[None, :] / dim[2]).astype(int)
+    block_y = ((nblks * cp.arange(dim[1]))[:, None] / dim[1]).astype(int)
     # print(block_x.shape, block_y.shape)
+
     # Convert blocks back to a linear index for L1, L2, L3
     threshold_mask = frobneigh < FThresh[:, block_y, block_x]
     

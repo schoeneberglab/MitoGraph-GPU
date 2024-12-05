@@ -274,49 +274,7 @@ def fill_holes(image_data):
 
 # ================================================================
 #   ROUTINES FOR VESSELNESS CALCUATION VIA DISCRETE APPROCH
-# =================================================================
-def get_image_derivative_discrete(image, direction):
-    """
-    Calculate image derivatives using discrete differences.
-    
-    Parameters:
-    - image: NumPy array containing the image/scalar data.
-    - dim: Tuple containing the dimensions of the 3D image (x, y, z).
-    - direction: 'x', 'y', or 'z' indicating the derivative direction.
-    
-    Returns:
-    - derivative: A NumPy array with the computed derivative.
-    """
-
-    # If assumed image data is scalar data only.We need to convert to shape as required 
-    
-    # Initialize derivative array
-    derivative = cp.zeros_like(image)
-    
-    # Boundary conditions
-    if direction == 'z':
-        # Forward and backward differencing at boundaries
-        derivative[0, :, :] = image[1, :, :] - image[0, :, :]
-        derivative[-1, :, :] = image[-1, :, :] - image[-2, :, :]
-        # Central differencing inside the volume
-        derivative[1:-1, :, :] = (image[2:, :, :] - image[:-2, :, :]) / 2.0
-
-    elif direction == 'y':
-        # Forward and backward differencing at boundaries
-        derivative[:, 0, :] = image[:, 1, :] - image[:, 0, :]
-        derivative[:, -1, :] = image[:, -1, :] - image[:, -2, :]
-        # Central differencing inside the volume
-        derivative[:, 1:-1, :] = (image[:, 2:, :] - image[:, :-2, :]) / 2.0
-
-    elif direction == 'x':
-        # Forward and backward differencing at boundaries
-        derivative[:, :, 0] = image[:, :, 1] - image[:, :, 0]
-        derivative[:, :, -1] = image[:, :, -1] - image[:, :, -2]
-        # Central differencing inside the volume
-        derivative[:, :, 1:-1] = (image[:, :, 2:] - image[:, :, :-2]) / 2.0
-
-    return derivative
-
+# ================================================================
 
 def compute_hessian_eigenvalues_and_frobenius(image, sigma, adaptive=False):
     """
@@ -334,10 +292,7 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma, adaptive=False):
     """
     
     # Step 1: Apply Gaussian smoothing
-    # print("Hessian Eigne Values : ", image.shape, image.dtype)
-    # image_smoothed = gaussian_filter(image, sigma=sigma, radius=int(10*sigma))
     image_smoothed = gaussian_filter(image, sigma=sigma)
-
 
     # Step 2: Compute first-order derivatives (using get_image_derivative_discrete filter)
     Dx = cp.gradient(image_smoothed, axis=2)
@@ -387,8 +342,7 @@ def compute_hessian_eigenvalues_and_frobenius(image, sigma, adaptive=False):
     hessian_submatrices = reshaped_hessian_flat[mask_flat]
     
     # computed_eigenvalues, _ = eigh(hessian_submatrices)
-    computed_eigenvalues = eigvalsh(hessian_submatrices)
-    eigenvalues[mask] = computed_eigenvalues
+    eigenvalues[mask] = eigvalsh(hessian_submatrices)
 
     eigenvalues = cp.take_along_axis(
                     eigenvalues,
@@ -563,29 +517,6 @@ def estimate_tubule_width(skeleton_points, surface: pv.PolyData, mito_object):
     mito_object.attributes.append(Attribute("Std width (um)", sd_w))
 
     return widths  # Return widths if needed
-
-# # def estimate_tubule_length(skeleton: pv.PolyData):
-#     N = skeleton.n_points  # Number of points in the skeleton
-#     lengths = cp.zeros(N)  # Initialize length array
-
-#     # Step 1: Extract points from the skeleton
-#     points = skeleton.points
-
-#     # Step 2: Initialize the lengths for each edge
-#     # Iterate through all cells (edges) of the skeleton
-#     for edge in range(skeleton.n_cells):
-#         cell = skeleton.get_cell(edge)  # Get the current cell (edge)
-#         point_ids = cell.point_ids  # Get point IDs for this edge
-
-#         # Step 3: Calculate lengths for this edge
-#         edge_points = points[point_ids]
-#         edge_length = cp.sum(cp.sqrt(cp.sum(cp.diff(edge_points, axis=0)**2, axis=1)))
-
-#         # Step 4: Assign length to all points in this edge
-#         lengths[point_ids] = edge_length
-
-#     # Step 5: Assign the calculated lengths to the skeleton as point data
-#     skeleton.point_data["Length"] = lengths
 
 def get_volume_from_skeleton_length_and_width(edges, distances, widths, mito_object: MitoObject):
     # Retrieve points and width data

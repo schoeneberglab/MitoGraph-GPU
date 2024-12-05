@@ -27,11 +27,6 @@ _checkonly = False
 _resample = -1.0
 _improve_skeleton_quality = True
 
-# # Neighbor lookup table
-# ssdx_sort = [0, -1, 0, 1, 0, 0, -1, 0, 1, 0, -1, 1, 1, -1, -1, 0, 1, 0, -1, 1, 1, -1, -1, 1, 1, -1]
-# ssdy_sort = [0, 0, -1, 0, 1, 0, 0, -1, 0, 1, -1, -1, 1, 1, 0, -1, 0, 1, -1, -1, 1, 1, -1, -1, 1, 1]
-# ssdz_sort = [-1, 0, 0, 0, 0, 1, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, -1, -1, -1, -1, 1, 1, 1, 1]
-
 def dump_results(mito_object: MitoObject):
     # Saving network attributes in the individual file
     with open(f"{mito_object.FileName}.mitograph", "w") as findv:
@@ -120,7 +115,7 @@ def setOrigin(image_data, mitoObject):
 def multiscale_vesselness(mitoObject, gpu_id):
     Image = None
     Dim = None
-
+    print("Reading file : ", mitoObject.FileName)
     if mitoObject.Type == "TIF":
         # Loading multi-paged TIFF file using scikit-image
         try:
@@ -180,28 +175,6 @@ def multiscale_vesselness(mitoObject, gpu_id):
         return -1
     
     thinning3D(Image, mitoObject, gpu_id, _dxy, _dz, _div_threshold, _improve_skeleton_quality, _export_image_binary)
-    # We still haven't smoothed the coordinates
-    # estimate_tubule_width(skeleton, surface, mitoObject)
-    # estimate_tubule_length(skeleton)
-    # print("Estimating Length Time taken ...........:", (time.time() - start_time) * 1000)
-
-    # if mitoObject.Type == "TIF":
-    #     # Load TIF file
-    #     image_data = pv.read(mitoObject.FileName + ".tif")
-    # else:
-    #     # Load VTK file
-    #     image_data = pv.read(mitoObject.FileName + "-mitovolume.vtk")
-    
-    # # Shift the origin to (0,0,0)
-    # image_data.origin = (0, 0, 0)
-
-    # map_image_intensity(skeleton, image_data, 6)
-    # # write_skeleton_to_txt(skeleton, mitoObject)
-
-    # # get_volume_from_skeleton_length_and_width(skeleton, mitoObject)
-
-    # skeleton.save(mitoObject.FileName + "_skeleton.vtk")
-
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Process MitoGraph arguments.")

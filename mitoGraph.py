@@ -104,35 +104,35 @@ def convertToNumpyArray(image_data):
     numpy_array = scalars.reshape(image_data.dimensions[::-1])  # Reshape according to the image dimensions
     return numpy_array[:, ::-1, :]
 
-def setOrigin(image_data, mitoObject):
+def setOrigin(image_data, mito_object):
     # Store the original origin
     origin = image_data.origin  # Get the original origin
-    mitoObject.Ox, mitoObject.Oy, mitoObject.Oz = origin  # Store the original origin
+    mito_object.Ox, mito_object.Oy, mito_object.Oz = origin  # Store the original origin
 
     # Shift the points to the new origin (0,0,0)
     image_data.origin = (0.0, 0.0, 0.0)
 
-def multiscale_vesselness(mitoObject, gpu_id):
+def multiscale_vesselness(mito_object, gpu_id):
     Image = None
     Dim = None
-    print("Reading file : ", mitoObject.FileName)
-    if mitoObject.Type == "TIF":
+    print("Reading file : ", mito_object.FileName)
+    if mito_object.Type == "TIF":
         # Loading multi-paged TIFF file using scikit-image
         try:
-            tiff_stack = pv.read(mitoObject.FileName + ".tif")
-            setOrigin(tiff_stack, mitoObject)
+            tiff_stack = pv.read(mito_object.FileName + ".tif")
+            setOrigin(tiff_stack, mito_object)
 
             tiff_stack = convertToNumpyArray(tiff_stack)
             Dim = tiff_stack.shape
 
         except Exception as e:
-            print(f"File {mitoObject.FileName}.tif cannot be opened. Error: {str(e)}")
+            print(f"File {mito_object.FileName}.tif cannot be opened. Error: {str(e)}")
             return -1
         
         # Exporting resampled images if required
         if _export_image_resampled:
             resampled_stack = resize(tiff_stack, (Dim[0], Dim[1], Dim[2]), preserve_range=True)
-            io.imsave(mitoObject.FileName + "_resampled.tif", resampled_stack.astype(np.uint16))
+            io.imsave(mito_object.FileName + "_resampled.tif", resampled_stack.astype(np.uint16))
 
         if Dim[0] == 1:
             avg_bkgrd = sample_background_intensity(tiff_stack)
@@ -153,28 +153,28 @@ def multiscale_vesselness(mitoObject, gpu_id):
 
         else:
             if _resample > 0:
-                resample_factor = _resample / mitoObject.dxy
+                resample_factor = _resample / mito_object._dxy
                 resampled_stack = resize(tiff_stack, (int(Dim[0] * resample_factor), Dim[1], Dim[2]), preserve_range=True)
                 Image = resampled_stack
-                mitoObject.dz = mitoObject.dxy
+                mito_object._dz = mito_object._dxy
             else:
                 Image = tiff_stack
 
-    elif mitoObject.Type == "VTK":
+    elif mito_object.Type == "VTK":
         try:
             # Reading VTK file using PyVista
-            Image = pv.read(mitoObject.FileName + "-mitovolume.vtk")
-            setOrigin(Image, mitoObject)
+            Image = pv.read(mito_object.FileName + "-mitovolume.vtk")
+            setOrigin(Image, mito_object)
 
             Image = convertToNumpyArray(Image)
         except Exception as e:
-            print(f"File {mitoObject.FileName}-mitovolume.vtk cannot be opened. Error: {str(e)}")
+            print(f"File {mito_object.FileName}-mitovolume.vtk cannot be opened. Error: {str(e)}")
             return -1
     else:
         print("Format not recognized.")
         return -1
     
-    thinning3D(Image, mitoObject, gpu_id, _dxy, _dz, _div_threshold, _improve_skeleton_quality, _export_image_binary)
+    thinning3D(Image, mito_object, gpu_id, _improve_skeleton_quality, _export_image_binary)
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Process MitoGraph arguments.")
@@ -213,7 +213,7 @@ def main():
 
     args = parse_arguments()
 
-    mitoObject = MitoObject(
+    mito_object = MitoObject(
         Type="VTK" if args.vtk else "TIF",
         Folder=args.path + "/" if args.path else "",
         _sigmai=args.scales[0],
@@ -230,15 +230,11 @@ def main():
     )
 
     # Manually update global variables with parsed arguments
-    _rad = args.rad
-    _dxy = args.xy
-    _dz = args.z
     _export_graph_files = args.graph_off
     _export_image_binary = args._export_image_binary
     _export_image_resampled = args._export_image_resampled
     _scale_polydata_before_save = args.scale_off
     _export_nodes_label = args.labels_off
-    _div_threshold = args.threshold
     _checkonly = args.checkonly
     _resample = args.resample
     _improve_skeleton_quality = args._improve_skeleton_quality
@@ -251,26 +247,26 @@ def main():
         return
 
     # List of files to process
-    Files = ScanFolderForThisExtension(mitoObject.Folder, "-mitovolume.vtk") if mitoObject.Type == "VTK" else ScanFolderForThisExtension(mitoObject.Folder, ".tif")
+    Files = ScanFolderForThisExtension(mito_object.Folder, "-mitovolume.vtk") if mito_object.Type == "VTK" else ScanFolderForThisExtension(mito_object.Folder, ".tif")
 
-    mitoObject._dsigma = (mitoObject._nsigma > 1) * ((mitoObject._sigmaf - mitoObject._sigmai) / (mitoObject._nsigma - 1)) + (mitoObject._nsigma == 1) * mitoObject._sigmaf
+    mito_object._dsigma = (mito_object._nsigma > 1) * ((mito_object._sigmaf - mito_object._sigmai) / (mito_object._nsigma - 1)) + (mito_object._nsigma == 1) * mito_object._sigmaf
 
     print(f"[Starting MitoGraph...]")
     print(f"{len(Files)} files found. MitoGraph is running...")
 
 
     for file in Files:
-            mitoObject.attributes.clear()
-            mitoObject.FileName = file
+            mito_object.attributes.clear()
+            mito_object.FileName = file
             if args.checkonly:
                 pass
-                # export_detailed_max_projection(mitoObject)    --> Needs implementation
+                # export_detailed_max_projection(mito_object)    --> Needs implementation
             else:
-                multiscale_vesselness(mitoObject, gpu_id)
-                dump_results(mitoObject)
-                export_config_file(mitoObject)
+                multiscale_vesselness(mito_object, gpu_id)
+                dump_results(mito_object)
+                export_config_file(mito_object)
 
-            if mitoObject._analyze:
+            if mito_object._analyze:
                 pass
                 #RunGraphAnalysis(file) --->Needs implementation
 

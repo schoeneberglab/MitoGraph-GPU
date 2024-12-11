@@ -19,7 +19,7 @@ import igraph as ig
 IMAGE_SHAPE = None
 DEBUG = False
 
-def export_max_projection(image, mitoObject):
+def export_max_projection(image, mito_object):
     """
     Save the max projection of a 3D image into a PNG file.
     
@@ -34,7 +34,7 @@ def export_max_projection(image, mitoObject):
 
     # Vectorized max projection calculation
     max_projection = numpy.max(image, axis=0)[::-1, :]
-    io.imsave(mitoObject.FileName + "_binary_max_projection.png", max_projection)
+    io.imsave(mito_object.FileName + "_binary_max_projection.png", max_projection)
 
     # Debug Message
     if DEBUG:
@@ -140,18 +140,22 @@ smoothing_edge_coordinates_kernel = cp.ElementwiseKernel(
     'smooth_edge_coordinates_kernel'
 )
 
-def scale_polydata(polydata, mito_object, _dxy, _dz):
+def scale_polydata(polydata, mito_object):
     points = polydata.points
-    points[:, 0] = _dxy * (points[:, 0] + mito_object.Ox)
-    points[:, 1] = _dxy * (points[:, 1] + mito_object.Oy)
-    points[:, 2] = _dz * (points[:, 2] + mito_object.Oz)
+    points[:, 0] = mito_object._dxy * (points[:, 0] + mito_object.Ox)
+    points[:, 1] = mito_object._dxy * (points[:, 1] + mito_object.Oy)
+    points[:, 2] = mito_object._dz * (points[:, 2] + mito_object.Oz)
     polydata.points = points  # Update the points in the polydata object
 
-def generate_surface(image, mitoObject, _dxy, _dz, _div_threshold):
+def generate_surface(image, mito_object):
     pvUniformGrid = pv.wrap(image.transpose(2, 1, 0))
-    surface = pvUniformGrid.contour(isosurfaces=[_div_threshold])
-    surface = surface.compute_normals(point_normals=True, cell_normals=False)
-    scale_polydata(surface, mitoObject, _dxy, _dz)
+    surface = pvUniformGrid.contour(isosurfaces=[mito_object._div_threshold])
+    try:
+        surface = surface.compute_normals(point_normals=True, cell_normals=False)
+    except Exception as e:
+        # Computing normals is throwing an error, just print a warning message and output the data.
+        print("Warning message: The error we recieve while computing normals : ", e)
+    scale_polydata(surface, mito_object)
     return surface
 
 def sample_background_intensity(scalars, N=1000):
@@ -411,7 +415,7 @@ def compute_hessian_eigenvalues_and_frobenius_z_threshold(image, sigma, nblks):
 #   VESSELNESS ROUTINE
 # ================================================================
 
-def get_vesselness(sigma, image_data, mitoObject):
+def get_vesselness(sigma, image_data, mito_object):
     # Constants
     c = 500.0
     beta = 0.5
@@ -421,8 +425,8 @@ def get_vesselness(sigma, image_data, mitoObject):
     rad = 2 * alpha * alpha
     
     # Check if adaptive threshold is enabled and compute Hessian eigenvalues
-    if mitoObject._adaptive_threshold:
-        L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius_z_threshold(image_data, sigma, mitoObject._nblks)
+    if mito_object._adaptive_threshold:
+        L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius_z_threshold(image_data, sigma, mito_object._nblks)
     else:
         L1, L2, L3, _ = compute_hessian_eigenvalues_and_frobenius(image_data, sigma)
     
@@ -482,14 +486,13 @@ def get_divergence_filter(Scalars, s=2):
 
     return divergence
 
-# /* ================================================================
+# ================================================================
 #    WIDTH ANALYSIS
-# =================================================================*/
-def estimate_tubule_width(skeleton_points, surface: pv.PolyData, mito_object):
+# ================================================================
+def estimate_tubule_width(skeleton_points, surface: pv.PolyData, mito_object: MitoObject):
     # print("Calculating tubules width...")
 
     # Step 1: Extract points from skeleton and surface
-    # skeleton_points = skeleton.points
     surface_points = surface.points
 
     # Step 2: Create a KDTree for fast nearest neighbor searches
@@ -509,29 +512,19 @@ def estimate_tubule_width(skeleton_points, surface: pv.PolyData, mito_object):
     av_w = numpy.mean(widths)
     sd_w = numpy.std(widths)
 
-    # Step 6: Assign the calculated widths to the skeleton as point data
-    # skeleton.point_data["Width"] = widths
-
     # Step 7: Store attributes in mito_object
     mito_object.attributes.append(Attribute("Average width (um)", av_w))
     mito_object.attributes.append(Attribute("Std width (um)", sd_w))
 
     return widths  # Return widths if needed
 
-def get_volume_from_skeleton_length_and_width(edges, distances, widths, mito_object: MitoObject):
-    # Retrieve points and width data
-    R1 = 0.5 * widths[edges[:, 0]]
-    R2 = 0.5 * widths[edges[:, 1]]
-    volumes = (numpy.pi / 3.0) * distances * (R1**2 + R1*R2 + R2**2)
-    
+def get_volume_from_skeleton_length_and_width(distances, mito_object: MitoObject):
     # Calculate total length and total volume
     total_length = numpy.sum(distances)
-    # total_volume = numpy.sum(volumes)
 
     # Store attributes in mito_object
     mito_object.attributes.append(Attribute("Total length (um)", total_length))
-    mito_object.attributes.append(Attribute("Volume from length (um3)", total_length * (numpy.pi * (mito_object._rad ** 2))
-))
+    mito_object.attributes.append(Attribute("Volume from length (um3)", total_length * (numpy.pi * (mito_object._rad ** 2))))
 
 
 def loop_identifications(binary_image, improve_quality=True):
@@ -779,7 +772,7 @@ def smooth_edge_coordinates(volume, points):
 
 #     return classic_graph_data[:, :2], classic_graph_data[:, 2]
 
-def generating_graph(original_img, skeleton, _dxy, _dz, _ox, _oy, _oz):
+def generating_graph(original_img, skeleton, mito_object):
     vol = get_junctions(skeleton)
     labels, points = merge_junction(volume=vol)
 
@@ -788,7 +781,6 @@ def generating_graph(original_img, skeleton, _dxy, _dz, _ox, _oy, _oz):
         It's too expensive to work load this approach on GPU. Let's discuss this
     """
     # classical_edges, classical_dist = generate_classical_graph(volume=vol, points=points, _dxy=_dxy, _dz=_dz)
-    
     
     # Step 3: Get all other places where vol = -1, give ascending order of voxel label
     degree_2_indices = cp.where(vol == -1)
@@ -822,10 +814,10 @@ def generating_graph(original_img, skeleton, _dxy, _dz, _ox, _oy, _oz):
         points = smooth_edge_coordinates(vol, points)
     intensities = get_average_intensity_gpu(original_img, points)
 
-    # Get coordinates using mitoObject
-    points[:, 2] = _dxy * (points[:, 2] + _ox)
-    points[:, 1] = _dxy * (points[:, 1] + _oy)
-    points[:, 0] = _dz * (points[:, 0] + _oz)
+    # Get coordinates using mito_object
+    points[:, 2] = mito_object._dxy * (points[:, 2] + mito_object.Ox)
+    points[:, 1] = mito_object._dxy * (points[:, 1] + mito_object.Oy)
+    points[:, 0] = mito_object._dz * (points[:, 0] + mito_object.Oz)
     points = points[:, ::-1]
 
     # Remove all edges have same source and target -----> represents the self loops not needed
@@ -834,7 +826,7 @@ def generating_graph(original_img, skeleton, _dxy, _dz, _ox, _oy, _oz):
     return points.get(), edges.get(), edge_weight.get(), intensities.get(), None, None, labels
 
 
-def thinning3D(image_cpu, mitoObject, gpu_id, _dxy, _dz, _div_threshold=0.1666667, _improve_skeleton_quality=True, _export_image_binary=False):
+def thinning3D(image_cpu, mito_object, gpu_id, _improve_skeleton_quality=True, _export_image_binary=False):
     with cp.cuda.Device(gpu_id):
         global IMAGE_SHAPE
         IMAGE_SHAPE = image_cpu.shape
@@ -842,18 +834,18 @@ def thinning3D(image_cpu, mitoObject, gpu_id, _dxy, _dz, _div_threshold=0.166666
         # Conversion 16-bit to 8-bit
         Image = convert_16bit_to_8bit(original_image)
         
-        if not mitoObject._binary_input:
+        if not mito_object._binary_input:
             # Vesselness and Divergence Calculation
             VSSS = cp.zeros_like(Image)
-            for sigma in cp.arange(mitoObject._sigmai, mitoObject._sigmaf + 0.5 * mitoObject._dsigma, mitoObject._dsigma):
-                AUX1, _, _ = get_vesselness(sigma, Image, mitoObject)
+            for sigma in cp.arange(mito_object._sigmai, mito_object._sigmaf + 0.5 * mito_object._dsigma, mito_object._dsigma):
+                AUX1, _, _ = get_vesselness(sigma, Image, mito_object)
                 VSSS = cp.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
 
             ImageEnhanced = get_divergence_filter(VSSS)
 
             ImageEnhanced = clear_image_boundaries(ImageEnhanced)
             
-            Volume, component_sizes, _ = label_connected_components(ImageEnhanced, _div_threshold)
+            Volume, component_sizes, _ = label_connected_components(ImageEnhanced, mito_object._div_threshold)
             # Iterate over the labeled volume and remove small components
             for component_label, size in enumerate(component_sizes):  # Labels start from 1 (0 is background)
                 if size <= 5:
@@ -863,27 +855,27 @@ def thinning3D(image_cpu, mitoObject, gpu_id, _dxy, _dz, _div_threshold=0.166666
             # print("Number of components : ", ncc, " Total sizes : ", component_sizes)
             
             # BINARIZATION
-            Binary = binarize_and_convert_double_to_char(ImageEnhanced, _div_threshold)
+            Binary = binarize_and_convert_double_to_char(ImageEnhanced, mito_object._div_threshold)
 
             if _improve_skeleton_quality:
                 Binary = fill_holes(Binary)
 
             Binary = Binary.get()
-            surface = generate_surface(ImageEnhanced.get(), mitoObject, _dxy, _dz, _div_threshold)
+            surface = generate_surface(ImageEnhanced.get(), mito_object)
             # Exporting segmented image
             if _export_image_binary:
-                io.imsave(mitoObject.FileName+".tif", Binary)
+                io.imsave(mito_object.FileName+".tif", Binary)
         else:
             Binary = Image.get()
-            surface = generate_surface(Binary, mitoObject, _dxy, _dz, 0.5)
+            mito_object._div_threshold = 0.5
+            surface = generate_surface(Binary, mito_object)
 
-        # surface_cpu = Binary.get() #Convert this to polydata later to save the surface
         skeleton_cpu = skeletonize(Binary, method="lee")
-        coordinates, edges, edge_weight, intensity, classical_edges, classical_dist, n_junctions = generating_graph(original_image, cp.asarray(skeleton_cpu), _dxy, _dz, mitoObject.Ox, mitoObject.Oy, mitoObject.Oz)
+        coordinates, edges, edge_weight, intensity, classical_edges, classical_dist, n_junctions = generating_graph(original_image, cp.asarray(skeleton_cpu), mito_object)
 
-        mitoObject.attributes.append(Attribute("Volume from voxels ", len(numpy.argwhere(Binary > 0)) * _dxy * _dxy * _dz))
-        widths = estimate_tubule_width(coordinates, surface, mitoObject)
-        get_volume_from_skeleton_length_and_width(edges, edge_weight, widths, mitoObject)
+        mito_object.attributes.append(Attribute("Volume from voxels ", len(numpy.argwhere(Binary > 0)) * mito_object._dxy * mito_object._dxy * mito_object._dz))
+        widths = estimate_tubule_width(coordinates, surface, mito_object)
+        get_volume_from_skeleton_length_and_width(edge_weight, mito_object)
         # classical_g = ig.Graph(n=labels, edges=classical_edges, directed=False)
         #  # Set vertex properties using numpy arrays directly
         # classical_g.vs['coordinate'] = coordinates[:labels]  # Storing the entire 3D coordinates as a numpy array
@@ -900,9 +892,9 @@ def thinning3D(image_cpu, mitoObject, gpu_id, _dxy, _dz, _div_threshold=0.166666
         g.vs['width'] = widths
         g.vs["junction"] = [True] * n_junctions + [False] * (len(coordinates) - n_junctions)
 
-        export_max_projection(img_as_ubyte(Binary), mitoObject)
+        export_max_projection(img_as_ubyte(Binary), mito_object)
         
-        g.write_pickle(mitoObject.FileName + "_full_graph.pkl")
-        # classical_g.write_pickle(mitoObject.FileName + "_classical_graph.pkl")
-        surface.save(mitoObject.FileName + "_surface.vtk")
-        io.imsave(mitoObject.FileName + "_skeleton.tif",img_as_ubyte(skeleton_cpu))
+        g.write_pickle(mito_object.FileName + "_full_graph.pkl")
+        # classical_g.write_pickle(mito_object.FileName + "_classical_graph.pkl")
+        surface.save(mito_object.FileName + "_surface.vtk")
+        io.imsave(mito_object.FileName + "_skeleton.tif",img_as_ubyte(skeleton_cpu))

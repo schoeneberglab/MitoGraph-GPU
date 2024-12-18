@@ -5,5 +5,4 @@ data*/
 yes_cell*/
 *.zip
 *_data*/
-*idea/
-convert_to_tif.py
+.idea/

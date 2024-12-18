@@ -1,14 +1,12 @@
 import argparse
 import os
-from pathlib import Path
 import time
 import numpy as np
 from skimage import io
-from skimage.morphology import skeletonize
 from skimage.transform import resize
-from mitopology.mito_object import MitoObject
+from mito_object import MitoObject
 from imageTransforms import *
-from tqdm import tqdm
+
 
 # Constants and global defaults
 DEBUG = False

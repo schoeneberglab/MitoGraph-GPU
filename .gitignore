@@ -4,5 +4,6 @@ temp.ipynb
 data*/
 yes_cell*/
 *.zip
-test_data/
-test_data2/
+*_data*/
+*idea/
+convert_to_tif.py

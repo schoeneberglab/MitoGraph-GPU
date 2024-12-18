@@ -2,19 +2,15 @@
 import numpy
 import cupy as cp
 import pyvista as pv
-# from scipy.ndimage import label, gaussian_filter, binary_fill_holes
 from cupyx.scipy.ndimage import label, gaussian_filter, binary_fill_holes, convolve, labeled_comprehension
-# from skimage.measure import marching_cubes
-# from skimage.transform import resize
-# from numpy.linalg import eigh
 from skimage.morphology import skeletonize
 from cupy.linalg import eigvalsh
 from scipy.spatial import KDTree
 from skimage import io, img_as_ubyte
-from mitopology.mito_object import MitoObject, Attribute
-import time
+from mito_object import MitoObject, Attribute
 import igraph as ig
-# import torch
+from graph_processor import GraphProcessor
+
 
 IMAGE_SHAPE = None
 DEBUG = False
@@ -43,7 +39,7 @@ def export_max_projection(image, mito_object):
 # Define the CUDA kernel for average intensity calculation
 average_intensity_kernel = cp.ElementwiseKernel(
     'raw T image, raw int32 coords, int32 depth, int32 height, int32 width',
-    'T output',
+    'float16 output',
     '''
         // Get coordinate indices for current point
         int idx = i * 3;
@@ -73,7 +69,7 @@ average_intensity_kernel = cp.ElementwiseKernel(
         }
         
         // Calculate average
-        output = sum / 6;
+        output = (sum * 1.0) / 6.0;
     ''',
     'average_intensity_kernel'
 )
@@ -157,6 +153,14 @@ def generate_surface(image, mito_object):
         print("Warning message: The error we recieve while computing normals : ", e)
     scale_polydata(surface, mito_object)
     return surface
+
+def generate_skeleton(full_graph, skeleton_edges):
+    points = numpy.array(full_graph.vs["coordinate"], dtype="float32")
+    skeleton = pv.PolyData(points, lines=skeleton_edges)
+    skeleton.point_data["width"] = full_graph.vs["width"]
+    skeleton.point_data["intensity"] = numpy.array(full_graph.vs["intensity"], dtype="float32")
+    skeleton.set_active_scalars('width')
+    return skeleton
 
 def sample_background_intensity(scalars, N=1000):
     idx = cp.random.randint(0, scalars.size, size=N)
@@ -640,7 +644,7 @@ def get_average_intensity_gpu(image_gpu, coordinates):
     depth, height, width = IMAGE_SHAPE
     
     # Initialize output array
-    output_gpu = cp.zeros(len(coordinates), dtype=image_gpu.dtype)
+    output_gpu = cp.zeros(len(coordinates), dtype="float16")
     
     # Run the kernel
     average_intensity_kernel(
@@ -684,94 +688,6 @@ def smooth_edge_coordinates(volume, points):
     # Return result by stacking them across columns
     return cp.stack((output_gpu_z, output_gpu_y, output_gpu_x), axis=1)
 
-"""
-    1. For classical graph generation :
-        a. Run label components wherever vol has value -1.
-        b. Run the same dist metric in same considering triu and there muse exactly 2 points with 1 neighbour.
-        c. Get the sum after scaling with dxy and dz. 
-        d. Get those indices where neighbour is 1 and search the neighbourhood of those in vol get the nearest pos values
-        e. We got the classical points and total edge distance.
-        f. This should give us classical graph.
-"""
-# def generate_classical_graph(points, volume, _dxy, _dz):
-#     """
-#         Vol: Contains positive value at junctions and -1 where there is a voxel
-#         Points: 3D Coordinates of junctions
-#         Most Imp Property: Volume value at junction index - 1 = Index of coordinates in points
-#     """
-#     degree_2_vol = (volume == -1)
-#     labeled_vol, ncc = label(degree_2_vol, structure=cp.ones((3, 3, 3)))
-    
-#     def get_junction_fn(val, pos):
-#         vol_shape = volume.shape
-#         indices = cp.array(cp.unravel_index(pos, vol_shape)).T
-#         if len(indices) > 1:
-#             dist_matrix = cp.sqrt(cp.sum((indices[:, cp.newaxis, :] - indices[cp.newaxis, :, :]) ** 2, axis=-1))
-#             threshold = cp.sqrt(3)
-#             mask = cp.triu(dist_matrix <= threshold, k=1)  # Consider only the upper triangular matrix for unique pairs
-#             unique_pairs = cp.argwhere(mask)
-#             # Applying the transformation
-#             coords = cp.zeros_like(indices, dtype=cp.float16)
-#             coords[:, 2] = indices[:, 2] * _dxy  # Apply dxy to the first dimension
-#             coords[:, 1] = indices[:, 1] * _dxy  # Apply dxy to the second dimension
-#             coords[:, 2] = indices[:, 0] * _dz   # Apply dz to the third dimension
-
-#             # Step 1: Calculate distances for unique pairs and sum them up
-#             first_points = coords[unique_pairs[:, 0]]  # Get the first point in each unique pair
-#             second_points = coords[unique_pairs[:, 1]]  # Get the second point in each unique pair
-#             total_distance_sum = cp.sum(cp.sqrt(cp.sum((first_points - second_points) ** 2, axis=1)))  # Compute distances
-
-#             flat_unique_pairs = unique_pairs.flatten()
-#             unique, counts = cp.unique(flat_unique_pairs, return_counts=True)
-#             degree_one_coords_indices = unique[counts == 1]  # Get indices where degree is 1
-
-#             # Retrieve the coordinates from 'indices'
-#             degree_one_coords = indices[degree_one_coords_indices]
-        
-#             assert len(degree_one_coords_indices) == 2 # This assert is just to check we get to as only 2 degree indices there will be a cut point somehwere
-
-#             # Get 26 neighbour hood the index and get the positive value
-#             offsets = cp.array([[i, j, k] for i in [-1, 0, 1] for j in [-1, 0, 1] for k in [-1, 0, 1] if not (i == 0 and j == 0 and k == 0)])
-
-
-#             # Grab the first coordinate and it's corresponding positive junction
-#             negihbour_hood = degree_one_coords[0] + offsets
-#             valid_neighbourhood = cp.all((negihbour_hood >= 0) & (negihbour_hood < cp.array(vol_shape)), axis=1)
-#             valid_neighbourhood = negihbour_hood[valid_neighbourhood]
-
-#             neighborhood_values = volume[valid_neighbourhood[:, 0], valid_neighbourhood[:, 1], valid_neighbourhood[:, 2]]
-#             # Get positive values
-#             positive_values = cp.unique(neighborhood_values[neighborhood_values > 0])
-#             assert len(positive_values) == 1 # This should be true else it should have been a junction
-
-#             junction_coord0 = positive_values[0] - 1 # Directly get the index of points coordinate
-
-
-#             # Grab the second coordinate and it's corresponding positive junction
-#             negihbour_hood = degree_one_coords[1] + offsets
-#             valid_neighbourhood = cp.all((negihbour_hood >= 0) & (negihbour_hood < cp.array(vol_shape)), axis=1)
-#             valid_neighbourhood = negihbour_hood[valid_neighbourhood]
-
-#             neighborhood_values = volume[valid_neighbourhood[:, 0], valid_neighbourhood[:, 1], valid_neighbourhood[:, 2]]
-#             # Get positive values
-#             positive_values = cp.unique(neighborhood_values[neighborhood_values > 0])
-#             assert len(positive_values) == 1 # This should be true else it should have been a junction
-#             junction_coord1 = positive_values[0] - 1 # Directly get the index of points coordinate
-
-#             total_distance_sum += cp.sqrt(cp.sum(((points[junction_coord0] - degree_one_coords[0]) * cp.array([_dxy, _dxy, _dz])) ** 2))
-#             total_distance_sum += cp.sqrt(cp.sum(((points[junction_coord1] - degree_one_coords[1]) * cp.array([_dxy, _dxy, _dz])) ** 2))
-
-#             return cp.array([junction_coord0, junction_coord1, total_distance_sum])
-#         else:
-#             return cp.array([-1, -1, 0])
-
-
-#     classic_graph_data = labeled_comprehension(labeled_vol, labeled_vol, cp.arange(1, ncc + 1), func=get_junction_fn, out_dtype=object, default=None, pass_positions=True)
-#     classic_graph_data = cp.stack(classic_graph_data, axis=0)
-#     classic_graph_data = classic_graph_data[classic_graph_data[:, 2] != 0] # Remove self loops or single voxels
-
-#     return classic_graph_data[:, :2], classic_graph_data[:, 2]
-
 def generating_graph(original_img, skeleton, mito_object):
     vol = get_junctions(skeleton)
     labels, points = merge_junction(volume=vol)
@@ -780,9 +696,7 @@ def generating_graph(original_img, skeleton, mito_object):
         We will generate classical graph here and then proceed for full graph.
         It's too expensive to work load this approach on GPU. Let's discuss this
     """
-    # classical_edges, classical_dist = generate_classical_graph(volume=vol, points=points, _dxy=_dxy, _dz=_dz)
-    
-    # Step 3: Get all other places where vol = -1, give ascending order of voxel label
+    # Step 1: Get all other places where vol = -1, give ascending order of voxel label
     degree_2_indices = cp.where(vol == -1)
     vol[degree_2_indices] = cp.arange(degree_2_indices[0].shape[0]) + labels + 1
     
@@ -797,7 +711,6 @@ def generating_graph(original_img, skeleton, mito_object):
     threshold = cp.sqrt(3)
     mask = cp.triu(dist_matrix <= threshold, k=1)  # Consider only the upper triangular matrix for unique pairs
     unique_pairs = cp.argwhere(mask)
-
 
     edges_shape = unique_pairs.shape
     junction_indices = unique_pairs.ravel()
@@ -820,10 +733,8 @@ def generating_graph(original_img, skeleton, mito_object):
     points[:, 0] = mito_object._dz * (points[:, 0] + mito_object.Oz)
     points = points[:, ::-1]
 
-    # Remove all edges have same source and target -----> represents the self loops not needed
     edge_weight = get_edge_length(points, edges)
-    # return points.get(), edges.get(), edge_weight.get(), intensities.get(), classical_edges.get(), classical_dist.get(), labels
-    return points.get(), edges.get(), edge_weight.get(), intensities.get(), None, None, labels
+    return points.get(), edges.get(), edge_weight.get(), intensities.get(), labels
 
 
 def thinning3D(image_cpu, mito_object, gpu_id, _improve_skeleton_quality=True, _export_image_binary=False):
@@ -871,18 +782,12 @@ def thinning3D(image_cpu, mito_object, gpu_id, _improve_skeleton_quality=True, _
             surface = generate_surface(Binary, mito_object)
 
         skeleton_cpu = skeletonize(Binary, method="lee")
-        coordinates, edges, edge_weight, intensity, classical_edges, classical_dist, n_junctions = generating_graph(original_image, cp.asarray(skeleton_cpu), mito_object)
+        coordinates, edges, edge_weight, intensity, n_junctions = generating_graph(original_image, cp.asarray(skeleton_cpu), mito_object)
 
         mito_object.attributes.append(Attribute("Volume from voxels ", len(numpy.argwhere(Binary > 0)) * mito_object._dxy * mito_object._dxy * mito_object._dz))
         widths = estimate_tubule_width(coordinates, surface, mito_object)
         get_volume_from_skeleton_length_and_width(edge_weight, mito_object)
-        # classical_g = ig.Graph(n=labels, edges=classical_edges, directed=False)
-        #  # Set vertex properties using numpy arrays directly
-        # classical_g.vs['coordinate'] = coordinates[:labels]  # Storing the entire 3D coordinates as a numpy array
-        # classical_g.vs['intensity'] = intensity[:labels]  # Intensity values
-        # classical_g.vs['index'] = numpy.arange(labels)  # Index as a numpy array
-        # classical_g.es['distance'] = classical_dist
-
+        
         g = ig.Graph(n=len(coordinates), edges=edges, directed=False)
         # Set vertex properties using numpy arrays directly
         g.vs['coordinate'] = coordinates  # Storing the entire 3D coordinates as a numpy array
@@ -891,10 +796,11 @@ def thinning3D(image_cpu, mito_object, gpu_id, _improve_skeleton_quality=True, _
         g.es['distance'] = edge_weight
         g.vs['width'] = widths
         g.vs["junction"] = [True] * n_junctions + [False] * (len(coordinates) - n_junctions)
+        
+        graph_proc_obj = GraphProcessor(g, mito_object)
+        skeleton_edge_sequences = graph_proc_obj.generate_edge_sequences()
 
         export_max_projection(img_as_ubyte(Binary), mito_object)
-        
-        g.write_pickle(mito_object.FileName + "_full_graph.pkl")
-        # classical_g.write_pickle(mito_object.FileName + "_classical_graph.pkl")
         surface.save(mito_object.FileName + "_surface.vtk")
-        io.imsave(mito_object.FileName + "_skeleton.tif",img_as_ubyte(skeleton_cpu))
+        skeleton_vtk = generate_skeleton(g, skeleton_edge_sequences).clean()
+        skeleton_vtk.save(mito_object.FileName + "_skeleton.vtk")

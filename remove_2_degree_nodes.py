@@ -1,8 +1,8 @@
+from collections import defaultdict
 import igraph as ig
 
 def create_junction_graph_with_heap(original_graph, node_gap=2):
-    # Step 1: Create a min-heap of the first N vertices based on their degree
-    # junctions = [(original_graph.degree(v), v) for v in range(N)]
+    # Step 1: Create a simple list of junction vertices with degrees
     junctions = [(original_graph.degree(v.index), v.index) for v in original_graph.vs if v["junction"]]
     N = len(junctions)
     frame_segment_nodes = []
@@ -32,13 +32,13 @@ def create_junction_graph_with_heap(original_graph, node_gap=2):
         else:
             junctions[current_junc_index] = (deg - 1, vertex)
         
+        vertex_sequence = []    # Edge length followed by vertices
         stack = [(vertex, 0)]  # Stack for DFS with (current_vertex, accumulated_distance, sequence_no)
         # We will not add junctions in visited. Junctions addition will depend on degree of the junction
         segment_nodes = [vertex]
         seq_no = 1
         prev_vertex = -1
         while stack:
-            # print("Stack Running : ", stack)
             current_vertex, current_distance = stack.pop()
             neighbor = None
             # Iterate over neighbors
@@ -51,10 +51,10 @@ def create_junction_graph_with_heap(original_graph, node_gap=2):
             if neighbor == None:
                 print("This could be a noisy loop....Removing it. Not adding it to frame segments and classical graph")
                 break
+
             # Accumulate distance (assuming edge weights are stored in 'weight' attribute)
             edge_weight = original_graph.es[original_graph.get_eid(current_vertex, neighbor)]['distance']
             total_distance = current_distance + edge_weight
-            
             
             # If the neighbor is a junction and a new edge, add to the new graph
             if neighbor < N:

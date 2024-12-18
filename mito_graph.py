@@ -5,7 +5,7 @@ import numpy as np
 from skimage import io
 from skimage.transform import resize
 from mito_object import MitoObject
-from imageTransforms import *
+from image_transforms import *
 
 
 # Constants and global defaults

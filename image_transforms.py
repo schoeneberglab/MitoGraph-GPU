@@ -30,7 +30,7 @@ def export_max_projection(image, mito_object):
 
     # Vectorized max projection calculation
     max_projection = numpy.max(image, axis=0)[::-1, :]
-    io.imsave(mito_object.FileName + "_binary_max_projection.png", max_projection)
+    io.imsave(mito_object.FileName + ".png", max_projection)
 
     # Debug Message
     if DEBUG:

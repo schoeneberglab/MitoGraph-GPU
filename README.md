@@ -5,6 +5,7 @@
 MitoGraph is a fully automated image processing method and software dedicated to calculating the three-dimensional morphology of mitochondria in live cells. MitoGraph is currently optimized and validated only for quantifying the volume and topology of tubular mitochondrial networks in budding yeast [1,2]. However, MitoGraph can also be applied to mitochondria in other cell types and possibly other intracellular (or tissue) structures, with proper validation. MitoGraph is continuously being updated. Please contact us if you have questions that go beyond those discussed in [1,2] or any request that would make MitoGraph a better tool for your research.
 
 Matheus Viana - vianamp@gmail.com - 06.25.2024
+
 Siddharth Nahar - siddharth.primary.dev@gmail.com - 12.18.2024
 
 ### <a href="https://github.com/schoeneberglab/Mitopology/tree/cuda_mitograph">v4.0 Release</a>
@@ -46,12 +47,15 @@ Please follow the steps bellow to install MitoGraph.
    cd Mitopology
 
 2. Create a virtual environment and install dependencies:
+   
    Using Conda:
+   ```bash
     conda create -n mitograph_env python=3.9
     conda activate mitograph_env
     pip install -r requirements.txt
 
    Using Python venv:
+   ```bash
     python3 -m venv mitograph_env
     source mitograph_env/bin/activate
     pip install -r requirements.txt
@@ -75,7 +79,9 @@ Before running MitoGraph on your own dataset, you may want to check the tools we
 Download the <a href="https://github.com/schoeneberglab/Mitopology/tree/cuda_mitograph/README.md">test dataset</a> mentioned in the previous section and unzip the downloaded file in your Desktop. Type the following command in the terminal of your Mac OS (spotlight + terminal)
 
 `cd ~/Desktop/MitoGraph`
+
 `conda activate mitograph_env`
+
 `python mito_graph -xy 0.056 -z 0.2 -path ~/Desktop/MitoGraphTools-1.0`
 
 The flag `-xy` specifies the pixel size in microns and the flag `-z` specifies the z-spacing also in microns of your images. Finally, the flag `-path` indicates the folder that contains the images you want to analyze.

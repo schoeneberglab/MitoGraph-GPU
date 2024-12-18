@@ -48,13 +48,13 @@ Please follow the steps bellow to install MitoGraph.
 
 2. Create a virtual environment and install dependencies:
    
-   Using Conda:
+  Using Conda:
    ```bash
     conda create -n mitograph_env python=3.9
     conda activate mitograph_env
     pip install -r requirements.txt
 
-   Using Python venv:
+  Using Python venv:
    ```bash
     python3 -m venv mitograph_env
     source mitograph_env/bin/activate

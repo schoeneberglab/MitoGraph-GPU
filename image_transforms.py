@@ -801,6 +801,6 @@ def thinning3D(image_cpu, mito_object, gpu_id, _improve_skeleton_quality=True, _
         skeleton_edge_sequences = graph_proc_obj.generate_edge_sequences()
 
         export_max_projection(img_as_ubyte(Binary), mito_object)
-        surface.save(mito_object.FileName + "_surface.vtk")
+        surface.save(mito_object.FileName + "_mitosurface.vtk")
         skeleton_vtk = generate_skeleton(g, skeleton_edge_sequences).clean()
         skeleton_vtk.save(mito_object.FileName + "_skeleton.vtk")

@@ -1,4 +1,8 @@
 .vscode/
 **__pycache__
 temp.ipynb
-data/
+data*/
+yes_cell*/
+*.zip
+*_data*/
+.idea/

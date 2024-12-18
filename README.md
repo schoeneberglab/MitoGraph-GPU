@@ -35,32 +35,31 @@ Siddharth Nahar - siddharth.primary.dev@gmail.com - 12.18.2024
 
 ✓ Extra flag that lets you use __R__ to perform basic analysis of MitoGraph output
 
----
+# How to Install
 
-### How to Install
-
-Please follow the steps bellow to install MitoGraph.
+Please follow the steps below to install MitoGraph:
 
 1. Clone the Git repository:
-   ```bash
-   git clone https://github.com/schoeneberglab/Mitopology.git
-   cd Mitopology
+```bash
+git clone https://github.com/schoeneberglab/Mitopology.git
+cd Mitopology
+```
 
 2. Create a virtual environment and install dependencies:
-   
-  a. Using Conda:
-      ```bash
-        conda create -n mitograph_env python=3.9
-        conda activate mitograph_env
-        pip install -r requirements.txt
 
-  b. Using Python venv:
-  ```bash
-    python3 -m venv mitograph_env
-    source mitograph_env/bin/activate
-    pip install -r requirements.txt
+Using Conda:
+```bash
+conda create -n mitograph_env python=3.9
+conda activate mitograph_env
+pip install -r requirements.txt
+```
 
----
+Using Python venv:
+```bash
+python3 -m venv mitograph_env
+source mitograph_env/bin/activate
+pip install -r requirements.txt
+```
 
 ### Testing Data, ImageJ Macros and Other Tools
 

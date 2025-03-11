@@ -12,29 +12,6 @@ Siddharth Nahar - siddharth.primary.dev@gmail.com - 12.18.2024
 
 ✓ MitoGraph now runs on GPU
 
-
-### <a href="https://github.com/vianamp/MitoGraph/releases/tag/v3.1">v3.1 Release</a>
-
-✓ MitoGraph is now compatible to Windows 10
-
-✓ Extra flag `-export_image_binary` to export the segmented version of the input
-
-### <a href="https://github.com/vianamp/MitoGraph/releases/tag/v3.0">v3.0 Release</a>
-
-✓ Adaptive threshold
-
-✓ Support binary and VTK input
-
-✓ Support 2D image data
-
-✓ Export skeleton coordinates as text file
-
-✓ Save skeleton with information of mitochondrial tubules width, pixel intensity, edge length and nodes position
-
-### <a href="https://github.com/vianamp/MitoGraph/releases/tag/v2.1">v2.1 Release</a>
-
-✓ Extra flag that lets you use __R__ to perform basic analysis of MitoGraph output
-
 # How to Install
 
 Please follow the steps below to install MitoGraph:

@@ -1,4 +1,3 @@
-# Implement all image transform realted functions in this file. Use pyvista, numpy and skimage
 import numpy
 import cupy as cp
 import pyvista as pv
@@ -744,7 +743,8 @@ def thinning3D(image_cpu, mito_object, gpu_id, _improve_skeleton_quality=True, _
         original_image = cp.asarray(image_cpu)
         # Conversion 16-bit to 8-bit
         Image = convert_16bit_to_8bit(original_image)
-        
+        surface = None
+
         if not mito_object._binary_input:
             # Vesselness and Divergence Calculation
             VSSS = cp.zeros_like(Image)

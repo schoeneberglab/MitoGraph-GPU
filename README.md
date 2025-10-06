@@ -4,13 +4,14 @@
 
 MitoGraph is a fully automated image processing method and software dedicated to calculating the three-dimensional morphology of mitochondria in live cells. MitoGraph is currently optimized and validated only for quantifying the volume and topology of tubular mitochondrial networks in budding yeast [1,2]. However, MitoGraph can also be applied to mitochondria in other cell types and possibly other intracellular (or tissue) structures, with proper validation. MitoGraph is continuously being updated. Please contact us if you have questions that go beyond those discussed in [1,2] or any request that would make MitoGraph a better tool for your research.
 
-Matheus Viana - vianamp@gmail.com - 06.25.2024
+Matheus Viana - vianamp@gmail.com
 
-Siddharth Nahar - siddharth.primary.dev@gmail.com - 12.18.2024
+Siddharth Nahar - siddharth.primary.dev@gmail.com
 
-### <a href="https://github.com/schoeneberglab/Mitopology/tree/cuda_mitograph">v4.0 Release</a>
+Zichen Wang - ziw056@ucsd.edu
 
-✓ MitoGraph now runs on GPU
+
+✓ MitoGraph now runs on GPU written in Python
 
 # How to Install
 
@@ -37,18 +38,6 @@ python3 -m venv mitograph_env
 source mitograph_env/bin/activate
 pip install -r requirements.txt
 ```
-
-### Testing Data, ImageJ Macros and Other Tools
-
-Before running MitoGraph on your own dataset, you may want to check the tools we made available for preparing your data and our test datasets.
-
-<p align="center">
-  <img src="https://sites.google.com/site/vianamp/_/rsrc/1418664353567/mitograph/mitoexamples.png" width="auto" height="128" title="Example Dataset">
-</p>
-
-* <a href="https://github.com/vianamp/MitoGraphTools/blob/master/README.md">MitoGraph Tools</a>: in this repository you will find an example dataset to test MitoGraph on. There is also two ImageJ scripts that help you to prepare your data to make them similar to our test dataset.
-
----
 
 ### How to Run MitoGraph
 

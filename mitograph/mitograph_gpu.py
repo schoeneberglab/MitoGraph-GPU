@@ -174,6 +174,101 @@ def multiscale_vesselness(mito_object, gpu_id):
     
     thinning3D(Image, mito_object, gpu_id, _improve_skeleton_quality, _export_image_binary)
 
+
+def run(
+    vtk=False,
+    path="",
+    xy=_dxy,
+    z=_dz,
+    rad=_rad,
+    scales=[1.00, 1.50, 6],
+    adaptive=None,
+    threshold=_div_threshold,
+    scale_off=_scale_polydata_before_save,
+    graph_off=_export_graph_files,
+    labels_off=_export_nodes_label,
+    checkonly=_checkonly,
+    improve_skeleton_quality=_improve_skeleton_quality,
+    export_image_resampled=_export_image_resampled,
+    export_image_binary=_export_image_binary,
+    binary=False,
+    resample=_resample,
+    analyze=False,
+    gpu_id=0,
+):
+
+    start_time = time.time()
+
+    # Create the MitoObject instance
+    mitoObject = MitoObject(
+        Type="VTK" if vtk else "TIF",
+        Folder=path + "/" if path else "",
+        _sigmai=scales[0],
+        _sigmaf=scales[1],
+        _nsigma=scales[2],
+        _dxy=xy,
+        _dz=z,
+        _rad=rad,
+        _div_threshold=threshold,
+        _adaptive_threshold=adaptive is not None,
+        _nblks=adaptive if adaptive else 3,
+        _binary_input=binary,
+        _analyze=analyze,
+    )
+
+    # Update global variables
+    global _rad, _dxy, _dz, _export_graph_files, _export_image_binary, _export_image_resampled
+    global _scale_polydata_before_save, _export_nodes_label, _div_threshold, _checkonly, _resample
+    global _improve_skeleton_quality
+
+    _rad = rad
+    _dxy = xy
+    _dz = z
+    _export_graph_files = graph_off
+    _export_image_binary = export_image_binary
+    _export_image_resampled = export_image_resampled
+    _scale_polydata_before_save = scale_off
+    _export_nodes_label = labels_off
+    _div_threshold = threshold
+    _checkonly = checkonly
+    _resample = resample
+    _improve_skeleton_quality = improve_skeleton_quality
+
+    # Input validation
+    if z < 0:
+        print("Please, use -xy and -z to provide the pixel size.")
+        return
+
+    # List of files to process
+    Files = ScanFolderForThisExtension(mitoObject.Folder, "-mitovolume.vtk") if mitoObject.Type == "VTK" else ScanFolderForThisExtension(mitoObject.Folder, ".tif")
+
+    mitoObject._dsigma = (
+        (mitoObject._nsigma > 1) * ((mitoObject._sigmaf - mitoObject._sigmai) / (mitoObject._nsigma - 1))
+        + (mitoObject._nsigma == 1) * mitoObject._sigmaf
+    )
+
+    print(f"[Starting MitoGraph...]")
+    print(f"{len(Files)} files found. MitoGraph is running...")
+
+    for file in Files:
+        mitoObject.attributes.clear()
+        mitoObject.FileName = file
+        if checkonly:
+            pass
+            # export_detailed_max_projection(mitoObject)    --> Needs implementation
+        else:
+            multiscale_vesselness(mitoObject, gpu_id)
+            dump_results(mitoObject)
+            export_config_file(mitoObject)
+
+        if mitoObject._analyze:
+            pass
+            # RunGraphAnalysis(file) ---> Needs implementation
+
+    print("Converting to binary Time taken ...........:", (time.time() - start_time) * 1000)
+    print("Process complete. Exiting MitoGraph...")
+
+
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Process MitoGraph arguments.")
     

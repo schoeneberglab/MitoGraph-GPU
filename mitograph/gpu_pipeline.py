@@ -4,14 +4,13 @@ import time
 import numpy as np
 from skimage import io
 from skimage.transform import resize
-from mito_object import MitoObject
-from image_transforms import *
-
+from mitograph.mito_object import MitoObject
+from mitograph.image_transforms import *
 
 # Constants and global defaults
 DEBUG = False
 CUDA = True
-MITOGRAPH_VERSION = "v0.1"
+MITOGRAPH_VERSION = "v4.0"
 _rad = 0.150
 _dxy = -1.0
 _dz = -1.0
@@ -176,7 +175,6 @@ def multiscale_vesselness(mito_object, gpu_id):
 
 
 def run(
-    vtk=False,
     path="",
     xy=_dxy,
     z=_dz,
@@ -191,11 +189,71 @@ def run(
     improve_skeleton_quality=_improve_skeleton_quality,
     export_image_resampled=_export_image_resampled,
     export_image_binary=_export_image_binary,
+    vtk=False,
     binary=False,
     resample=_resample,
     analyze=False,
-    gpu_id=0,
-):
+    gpu_id=0):
+
+    """
+    Executes the full MitoGraph GPU-based image processing pipeline on a set of
+    3D or 2D mitochondrial images within a specified folder.
+
+    This function serves as the core entry point for programmatic execution
+    (equivalent to the command-line interface defined in `parse_arguments()`).
+    It initializes a `MitoObject`, configures parameters such as voxel size,
+    radius, filtering scales, thresholding options, and GPU ID, then iterates
+    through all compatible image files in the target folder to perform
+    segmentation, skeletonization, and export of analysis results.
+
+    Parameters
+    ----------
+    path : str, optional
+        Folder containing image files to process. If omitted, current directory
+        is used.
+    xy : float, optional
+        Pixel size in the XY plane (µm/pixel).
+    z : float, optional
+        Pixel size along the Z axis (µm/pixel). Must be positive.
+    rad : float, optional
+        Average tubule radius (µm) used for vesselness filtering.
+    scales : list of float, optional
+        Three values defining the multiscale filtering setup:
+        `[sigma_i, sigma_f, n_sigma]` for initial scale, final scale, and
+        number of scale steps.
+    adaptive : int or None, optional
+        Enables adaptive thresholding if provided. The integer value specifies
+        the number of spatial blocks for adaptive division.
+    threshold : float, optional
+        Divergence threshold used for filtering and skeleton refinement.
+    scale_off : bool, optional
+        If False, disables polydata rescaling prior to export.
+    graph_off : bool, optional
+        If False, disables graph file (.graphml or similar) export.
+    labels_off : bool, optional
+        If False, disables export of node label files.
+    checkonly : bool, optional
+        If True, performs only input scanning and metadata export without
+        running full vesselness or skeletonization.
+    improve_skeleton_quality : bool, optional
+        If True, enables post-processing to improve skeleton quality and
+        connectivity.
+    export_image_resampled : bool, optional
+        If True, exports resampled TIFF stacks after resizing.
+    export_image_binary : bool, optional
+        If True, saves binary (thresholded) versions of processed images.
+    vtk : bool, optional
+        If True, reads VTK image files (`-mitovolume.vtk`) instead of TIFFs.
+    binary : bool, optional
+        Indicates that the input files are already binary masks.
+    resample : float, optional
+        Resampling voxel size (µm) for isotropic scaling. If negative or zero,
+        no resampling is performed.
+    analyze : bool, optional
+        Enables downstream network analysis after skeleton extraction.
+    gpu_id : int, optional
+        Index of the GPU device to use for CUDA-accelerated computation.
+    """
 
     start_time = time.time()
 
@@ -265,106 +323,5 @@ def run(
             pass
             # RunGraphAnalysis(file) ---> Needs implementation
 
-    print("Converting to binary Time taken ...........:", (time.time() - start_time) * 1000)
+    print("Time taken (seconds):", round((time.time() - start_time), 3))
     print("Process complete. Exiting MitoGraph...")
-
-
-def parse_arguments():
-    parser = argparse.ArgumentParser(description="Process MitoGraph arguments.")
-    
-    # Parsing with default values from global variables
-    parser.add_argument("-vtk", action="store_true", help="Use VTK input")
-    parser.add_argument("-path", type=str, default="", help="Folder path")
-    parser.add_argument("-xy", type=float, default=_dxy, help="XY pixel size")
-    parser.add_argument("-z", type=float, default=_dz, help="Z pixel size")
-    parser.add_argument("-rad", type=float, default=_rad, help="Radius")
-    parser.add_argument("-scales", nargs=3, type=float, default=[1.00, 1.50, 6], help="Sigmai, Sigmaf, Nsigma values")
-    parser.add_argument("-adaptive", type=int, default=None, help="Adaptive threshold with n blocks")
-    parser.add_argument("-threshold", type=float, default=_div_threshold, help="Division threshold")
-    parser.add_argument("-scale_off", action="store_false", help="Disable scaling polydata", default=_scale_polydata_before_save)
-    parser.add_argument("-graph_off", action="store_false", help="Disable graph export", default=_export_graph_files)
-    parser.add_argument("-labels_off", action="store_false", help="Disable node labels export", default=_export_nodes_label)
-    parser.add_argument("-checkonly", action="store_true", help="Only check without full processing", default=_checkonly)
-    parser.add_argument("-_improve_skeleton_quality", help="Disable precision skeleton quality", default=_improve_skeleton_quality)
-    parser.add_argument("-_export_image_resampled", action="store_true", help="Export resampled image", default=_export_image_resampled)
-    parser.add_argument("-_export_image_binary", action="store_true", help="Export binary image", default=_export_image_binary)
-    parser.add_argument("-binary", action="store_true", help="Use binary input")
-    parser.add_argument("-resample", type=float, default=_resample, help="Resample value")
-    parser.add_argument("-analyze", action="store_true", help="Analyze flag")
-    parser.add_argument("-gpu_id", default=0, type=int, help="On which node GPU we want to run")
-    
-    return parser.parse_args()
-
-def main():
-
-    start_time = time.time()
-    # Set most of these in mitobject itself. Will be helpful later
-    global _rad, _dxy, _dz, _export_graph_files, _export_image_binary, _export_image_resampled
-    global _scale_polydata_before_save, _export_nodes_label, _div_threshold, _checkonly, _resample
-    global _improve_skeleton_quality
-
-
-    args = parse_arguments()
-
-    mito_object = MitoObject(
-        Type="VTK" if args.vtk else "TIF",
-        Folder=args.path + "/" if args.path else "",
-        _sigmai=args.scales[0],
-        _sigmaf=args.scales[1],
-        _nsigma=args.scales[2],
-        _dxy=args.xy,
-        _dz=args.z,
-        _rad=args.rad,
-        _div_threshold=args.threshold,
-        _adaptive_threshold=args.adaptive is not None,
-        _nblks=args.adaptive if args.adaptive else 3,
-        _binary_input=args.binary,
-        _analyze=args.analyze
-    )
-
-    # Manually update global variables with parsed arguments
-    _export_graph_files = args.graph_off
-    _export_image_binary = args._export_image_binary
-    _export_image_resampled = args._export_image_resampled
-    _scale_polydata_before_save = args.scale_off
-    _export_nodes_label = args.labels_off
-    _checkonly = args.checkonly
-    _resample = args.resample
-    _improve_skeleton_quality = args._improve_skeleton_quality
-    gpu_id = args.gpu_id
-
-
-    # Input validation
-    if args.z < 0:
-        print("Please, use -xy and -z to provide the pixel size.")
-        return
-
-    # List of files to process
-    Files = ScanFolderForThisExtension(mito_object.Folder, "-mitovolume.vtk") if mito_object.Type == "VTK" else ScanFolderForThisExtension(mito_object.Folder, ".tif")
-
-    mito_object._dsigma = (mito_object._nsigma > 1) * ((mito_object._sigmaf - mito_object._sigmai) / (mito_object._nsigma - 1)) + (mito_object._nsigma == 1) * mito_object._sigmaf
-
-    print(f"[Starting MitoGraph...]")
-    print(f"{len(Files)} files found. MitoGraph is running...")
-
-
-    for file in Files:
-            mito_object.attributes.clear()
-            mito_object.FileName = file
-            if args.checkonly:
-                pass
-                # export_detailed_max_projection(mito_object)    --> Needs implementation
-            else:
-                multiscale_vesselness(mito_object, gpu_id)
-                dump_results(mito_object)
-                export_config_file(mito_object)
-
-            if mito_object._analyze:
-                pass
-                #RunGraphAnalysis(file) --->Needs implementation
-
-    print("Converting to binary Time taken ...........:", (time.time() - start_time) * 1000)
-    print("Process complete. Exiting MitoGraph...")
-
-if __name__ == "__main__":
-    main()

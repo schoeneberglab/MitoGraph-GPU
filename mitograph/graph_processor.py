@@ -167,7 +167,6 @@ class GraphProcessor:
         Saves the edges between junction nodes to a .gnet file.
         """
         junction_edges = pd.DataFrame(self.classic_graph_edges, columns=["source", "target", "distance"])
-        junction_edges["distance"] = junction_edges["distance"].round(6)
         junction_edges.to_csv(self.mito_object.FileName + ".gnet", sep="\t", header=[len(self.classic_graph_edges), None, None], index=False)
 
     def _save_full_graph_edges(self):

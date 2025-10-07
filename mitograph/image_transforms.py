@@ -6,9 +6,9 @@ from skimage.morphology import skeletonize
 from cupy.linalg import eigvalsh
 from scipy.spatial import KDTree
 from skimage import io, img_as_ubyte
-from mito_object import MitoObject, Attribute
 import igraph as ig
-from graph_processor import GraphProcessor
+from mitograph.mito_object import MitoObject, Attribute
+from mitograph.graph_processor import GraphProcessor
 
 
 IMAGE_SHAPE = None
@@ -775,7 +775,7 @@ def thinning3D(image_cpu, mito_object, gpu_id, _improve_skeleton_quality=True, _
             surface = generate_surface(ImageEnhanced.get(), mito_object)
             # Exporting segmented image
             if _export_image_binary:
-                io.imsave(mito_object.FileName+".tif", Binary)
+                io.imsave(mito_object.FileName+"_binary.tif", img_as_ubyte(Binary))
         else:
             Binary = Image.get()
             mito_object._div_threshold = 0.5

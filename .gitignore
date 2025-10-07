@@ -1,8 +1,4 @@
-.vscode/
-**__pycache__
-temp.ipynb
-data*/
-yes_cell*/
-*.zip
-*_data*/
-.idea/
+__pycache__/
+**/__pycache__/
+.ipynb_checkpoints/
+**/.ipynb_checkpoints/

@@ -31,7 +31,7 @@ Using Python venv:
 conda activate mitograph-gpu
 ```
 
-### How to Run MitoGraph
+### How to Run
 
 We have provided some test .tif files under `.data/`
 
@@ -61,9 +61,9 @@ python run_mitograph_gpu.py
 
 `export_image_binary=True` exports the segmented binary z-stack in the same dimensions as the input fluorescence image in addtion to MIP image.
 
-`binary=True` indicates that the input is a binary image.
+`binary=True` if the input is a binary image.
 
-`vtk=True` indicates that the input data is of VTK Imagedata type.
+`vtk=True` if the input is of VTK Imagedata type.
 
 ---
 
@@ -73,21 +73,21 @@ The output of MitoGraph will be saved in the same directory as the input images.
 
 **Config files**
 
-* __mitograph.config__ - Stores the parameters used to run MitoGraph and the date and time when the analysis was complete.
+* __mitograph.config__ - Stores the parameters used to run MitoGraph.
 
 **Data files**
 
-* __filename.gnet__ - Connection list of type `node_i` `node_j` of the graph that represents the mitochondria. First line of this file gives the total number of nodes.
-* __filename.coo__ - Coordinates xyz of nodes in the graph.
+* __filename.gnet__ - List for the edges in the graph representation of mitochondria. First line of this file gives the total number of nodes. First and second columns are the node indices for the two nodes of the edge. Third column is the edge length.
+* __filename.coo__ - Coordinates x,y,z of the nodes in the graph.
 * __filename.mitograph__ - Mitochondrial attributes: volume from voxels, average width (µm), std width (µm),  total length (µm) and volume from length (µm3).
-* __filename.txt__ - Coordinates of all the points along the mitochondrial skeleton as well as the local width (µm) and original pixel intensity.
+* __filename.txt__ - Coordinates of all the nodes along each mitochondrial branch as well as the local width (µm) and original pixel intensity.
 
 **Image files**
 
 * __filename.png__ - Max projection of mitochondria after MitoGraph thresholding. Can be used for fast assessment of MitoGraph segmentation result.
 * __filename_binary.tif__ - Full z-stack of mitochondria after MitoGraph thresholding.
 
-**Visualization files that can be open using [Paraview](https://www.paraview.org/)**
+**Visualization files that can be opened using [Paraview](https://www.paraview.org/)**
 
 * __filename_skeleton.vtk__ - Mitochondrial skeleton. This file contains information about mitochondrial tubule width, pixel intensity, edge length and nodes position that can be viewd in Paraview by setting the coloring mode.
 * __filename_mitosurface.vtk__ - Mitochondrial surface.

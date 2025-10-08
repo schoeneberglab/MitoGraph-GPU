@@ -4,6 +4,9 @@
 
 MitoGraph is a fully automated image processing method and software dedicated to calculating the three-dimensional morphology of mitochondria in live cells. MitoGraph is currently optimized and validated only for quantifying the volume and topology of tubular mitochondrial networks in budding yeast [1,2]. However, MitoGraph can also be applied to mitochondria in other cell types and possibly other intracellular (or tissue) structures, with proper validation. MitoGraph is continuously being updated. Please contact us if you have questions that go beyond those discussed in [1,2] or any request that would make MitoGraph a better tool for your research.
 
+**MitoGraph now runs on GPU in Python ✓**
+
+
 Matheus Viana - vianamp@gmail.com
 
 Siddharth Nahar - siddharth.primary.dev@gmail.com
@@ -11,80 +14,80 @@ Siddharth Nahar - siddharth.primary.dev@gmail.com
 Zichen Wang - ziw056@ucsd.edu
 
 
-✓ MitoGraph now runs on GPU written in Python
-
 # How to Install
 
 Please follow the steps below to install MitoGraph:
 
-1. Clone the Git repository:
-```bash
-git clone https://github.com/schoeneberglab/Mitopology.git
-cd Mitopology
-```
+1. Clone the Git repository and open the terminal in the folder
 
 2. Create a virtual environment and install dependencies:
 
-Using Conda:
 ```bash
-conda create -n mitograph_env python=3.9
-conda activate mitograph_env
-pip install -r requirements.txt
+conda env create -n mitograph-gpu -f env.yml
 ```
 
 Using Python venv:
 ```bash
-python3 -m venv mitograph_env
-source mitograph_env/bin/activate
-pip install -r requirements.txt
+conda activate mitograph-gpu
 ```
 
 ### How to Run MitoGraph
 
-Download the <a href="https://github.com/schoeneberglab/Mitopology/tree/cuda_mitograph/README.md">test dataset</a> mentioned in the previous section and unzip the downloaded file in your Desktop. Type the following command in the terminal of your Mac OS (spotlight + terminal)
+We have provided some test .tif files under `.data/`
 
-`cd ~/Desktop/MitoGraph`
+In python, first import the package:
+```python
+from mitograph.gpu_pipeline import run
+```
+Then, run segmentation by specifying the path and pixel sizes:
+```python
+run(path='/home/zacharywang/github/MitoGraph-GPU/data/cancer_cells', xy=0.111, z=0.111)
+```
 
-`conda activate mitograph_env`
+You can find the same code in `run_mitograph_gpu.py` file and adapt to your dataset.
 
-`python mito_graph -xy 0.056 -z 0.2 -path ~/Desktop/MitoGraphTools-1.0`
-
-The flag `-xy` specifies the pixel size in microns and the flag `-z` specifies the z-spacing also in microns of your images. Finally, the flag `-path` indicates the folder that contains the images you want to analyze.
+Run mitograph in command line with:
+```bash
+python run_mitograph_gpu.py
+```
 
 #### Optional Flags
 
-`-scales a b c` where a, b and c are numeric values specifying the initial, final and total number of scales which should be used by MitoGraph [1]. For example: `-scales 1.5 2.0 6`. Default values are a=1.0, b=1.5 and c=6.
+`scales=[a,b,c]` where a, b and c are numeric values specifying the initial, final and total number of scales which should be used by MitoGraph [1].
 
-`-threshold a` where a is numeric value in the range [0,1] for the post-divergence threshold. For example: `-threshold 0.1`. Default value is a=0.1667.
+`threshold=a` where a is numeric value in the range [0,1] for the post-divergence threshold.
 
-`-adaptive a` where a is a numeric integer value specifying that the input image should be split into a x a blocks before the segmentation. This is useful for images with high variablity of pixel intensity.
+`adaptive=a` where a is a numeric integer value specifying that the input image should be split into a x a blocks before the segmentation. This is useful for images with high variation of pixel intensity.
 
-`-binary`: indicates that the input is a binary image. 
+`export_image_binary=True` exports the segmented binary z-stack in the same dimensions as the input fluorescence image in addtion to MIP image.
 
-`-vtk`: indicates that the input data is of __VTK Imagedata__ type instead of TIFF.
+`binary=True` indicates that the input is a binary image.
+
+`vtk=True` indicates that the input data is of VTK Imagedata type.
 
 ---
 
 ### MitoGraph Outputs
 
-The output of MitoGraph will be saved in the directory specified with `-path`.
+The output of MitoGraph will be saved in the same directory as the input images.
 
-**Single files:**
+**Config files**
 
 * __mitograph.config__ - Stores the parameters used to run MitoGraph and the date and time when the analysis was complete.
 
-**Text files that can be open in any Text Editor (one file per sample):**
+**Data files**
 
 * __filename.gnet__ - Connection list of type `node_i` `node_j` of the graph that represents the mitochondria. First line of this file gives the total number of nodes.
 * __filename.coo__ - Coordinates xyz of nodes in the graph.
 * __filename.mitograph__ - Mitochondrial attributes: volume from voxels, average width (µm), std width (µm),  total length (µm) and volume from length (µm3).
 * __filename.txt__ - Coordinates of all the points along the mitochondrial skeleton as well as the local width (µm) and original pixel intensity.
 
-**Image files (one file per sample):**
+**Image files**
 
-* __filename.png__ - Max projection of mitochondria after MitoGraph binarization. Should be used for fast assessment of MitoGraph segmentation result.
+* __filename.png__ - Max projection of mitochondria after MitoGraph thresholding. Can be used for fast assessment of MitoGraph segmentation result.
+* __filename_binary.tif__ - Full z-stack of mitochondria after MitoGraph thresholding.
 
-**VTK files that can be open using Paraview [3] (one file per sample):**
+**Visualization files that can be open using [Paraview](https://www.paraview.org/)**
 
 * __filename_skeleton.vtk__ - Mitochondrial skeleton. This file contains information about mitochondrial tubule width, pixel intensity, edge length and nodes position that can be viewd in Paraview by setting the coloring mode.
 * __filename_mitosurface.vtk__ - Mitochondrial surface.
@@ -96,5 +99,3 @@ The output of MitoGraph will be saved in the directory specified with `-path`.
 [1] - Matheus P Viana, Swee Lim, Susanne M Rafelski, Quantifying Mitochondrial Content in Living Cells (2015), Biophysical Methods in Cell Biology, (125) - 77-93 (http://www.sciencedirect.com/science/article/pii/S0091679X14000041)
 
 [2] - Viana, M.P., Brown, A.I., Mueller, I.A., Goul, C., Koslover, E.F. and Rafelski, S.M., 2020. Mitochondrial Fission and Fusion Dynamics Generate Efficient, Robust, and Evenly Distributed Network Topologies in Budding Yeast Cells. Cell Systems (https://www.cell.com/cell-systems/fulltext/S2405-4712(20)30035-1)
-
-[3] - https://www.paraview.org/

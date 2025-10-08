@@ -14,7 +14,7 @@ Siddharth Nahar - siddharth.primary.dev@gmail.com
 Zichen Wang - ziw056@ucsd.edu
 
 
-# How to Install
+### How to Install
 
 Please follow the steps below to install MitoGraph:
 

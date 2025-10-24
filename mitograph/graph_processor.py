@@ -9,6 +9,13 @@ class GraphProcessor:
             original_graph: The input graph containing vertex and edge data.
             mito_object: An object containing metadata including FileName for saving results.
         """
+
+        # Remove isolated (degree=0) vertices that causes issues for graph construction
+        isolated = [v.index for v in original_graph.vs if original_graph.degree(v.index) == 0]
+        if isolated:
+            print(f"[GraphProcessor] Removing {len(isolated)} isolated vertices (degree 0).")
+            original_graph.delete_vertices(isolated)
+
         self.graph = original_graph
         self.mito_object = mito_object
         self.junctions = self._initialize_junctions()
@@ -175,7 +182,7 @@ class GraphProcessor:
         """
         full_graph_edges = pd.DataFrame(
             self.full_length_graph_edges,
-            columns=["line_id", "point_id", "x", "y", "z", "width(um)", "intensity"]
+            columns=["line_id", "point_id", "x", "y", "z", "width_(um)", "pixel_intensity"]
         )
         full_graph_edges = full_graph_edges.applymap(lambda x: round(x, 6) if isinstance(x, float) else x)
         full_graph_edges.to_csv(self.mito_object.FileName + ".txt", sep="\t", header=True, index=False)

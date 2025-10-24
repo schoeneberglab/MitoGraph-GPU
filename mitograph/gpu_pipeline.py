@@ -14,13 +14,9 @@ MITOGRAPH_VERSION = "v4.0"
 _rad = 0.150
 _dxy = -1.0
 _dz = -1.0
-_export_graph_files = True
 _export_image_binary = False
 _export_image_resampled = False
-_scale_polydata_before_save = True
-_export_nodes_label = True
 _div_threshold = 0.1666667
-_checkonly = False
 _resample = -1.0
 _improve_skeleton_quality = True
 
@@ -81,9 +77,12 @@ def ScanFolderForThisExtension(folder, extension):
     """
     Get all the files within a folder with extension provided
     """
-    return [os.path.splitext(os.path.join(folder, f))[0] 
-            for f in os.listdir(folder)
-            if f.endswith(extension) and '_skeleton' not in f and '_surface' not in f ]
+    return [
+        os.path.splitext(os.path.normpath(os.path.join(folder, f)))[0]
+        for f in os.listdir(folder)
+        if f.endswith(extension) and '_skeleton' not in f and '_surface' not in f
+    ]
+
 
 def convertToNumpyArray(image_data):
     '''
@@ -182,10 +181,6 @@ def run(
     scales=[1.00, 1.50, 6],
     adaptive=None,
     threshold=_div_threshold,
-    scale_off=_scale_polydata_before_save,
-    graph_off=_export_graph_files,
-    labels_off=_export_nodes_label,
-    checkonly=_checkonly,
     improve_skeleton_quality=_improve_skeleton_quality,
     export_image_resampled=_export_image_resampled,
     export_image_binary=_export_image_binary,
@@ -226,15 +221,6 @@ def run(
         the number of spatial blocks for adaptive division.
     threshold : float, optional
         Divergence threshold used for filtering and skeleton refinement.
-    scale_off : bool, optional
-        If False, disables polydata rescaling prior to export.
-    graph_off : bool, optional
-        If False, disables graph file (.graphml or similar) export.
-    labels_off : bool, optional
-        If False, disables export of node label files.
-    checkonly : bool, optional
-        If True, performs only input scanning and metadata export without
-        running full vesselness or skeletonization.
     improve_skeleton_quality : bool, optional
         If True, enables post-processing to improve skeleton quality and
         connectivity.
@@ -275,20 +261,14 @@ def run(
     )
 
     # Update global variables
-    global _rad, _dxy, _dz, _export_graph_files, _export_image_binary, _export_image_resampled
-    global _scale_polydata_before_save, _export_nodes_label, _div_threshold, _checkonly, _resample
-    global _improve_skeleton_quality
+    global _rad, _dxy, _dz, _export_image_binary, _export_image_resampled, _div_threshold, _resample, _improve_skeleton_quality
 
     _rad = rad
     _dxy = xy
     _dz = z
-    _export_graph_files = graph_off
+    _div_threshold = threshold
     _export_image_binary = export_image_binary
     _export_image_resampled = export_image_resampled
-    _scale_polydata_before_save = scale_off
-    _export_nodes_label = labels_off
-    _div_threshold = threshold
-    _checkonly = checkonly
     _resample = resample
     _improve_skeleton_quality = improve_skeleton_quality
 
@@ -311,13 +291,10 @@ def run(
     for file in Files:
         mitoObject.attributes.clear()
         mitoObject.FileName = file
-        if checkonly:
-            pass
-            # export_detailed_max_projection(mitoObject)    --> Needs implementation
-        else:
-            multiscale_vesselness(mitoObject, gpu_id)
-            dump_results(mitoObject)
-            export_config_file(mitoObject)
+
+        multiscale_vesselness(mitoObject, gpu_id)
+        dump_results(mitoObject)
+        export_config_file(mitoObject)
 
         if mitoObject._analyze:
             pass

@@ -13,7 +13,7 @@ class GraphProcessor:
         # Remove isolated (degree=0) vertices that causes issues for graph construction
         isolated = [v.index for v in original_graph.vs if original_graph.degree(v.index) == 0]
         if isolated:
-            print(f"[GraphProcessor] Removing {len(isolated)} isolated vertices (degree 0).")
+            # print(f"[GraphProcessor] Removing {len(isolated)} isolated vertices (degree 0).")
             original_graph.delete_vertices(isolated)
 
         self.graph = original_graph

@@ -41,7 +41,7 @@ from mitograph.gpu_pipeline import run
 ```
 Then, run segmentation by specifying the path and pixel sizes:
 ```python
-run(path='/home/zacharywang/github/MitoGraph-GPU/data/cancer_cells', xy=0.111, z=0.111)
+run(path='/home/zacharywang/github/MitoGraph-GPU/data/', xy=0.111, z=0.111)
 ```
 
 You can find the same code in `run_mitograph_gpu.py` file and adapt to your dataset.

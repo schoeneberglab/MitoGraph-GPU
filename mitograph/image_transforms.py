@@ -1,12 +1,16 @@
 import numpy
-import cupy as cp
+import numpy as cp
+# import cupy as cp
 import pyvista as pv
-from cupyx.scipy.ndimage import label, gaussian_filter, binary_fill_holes, convolve, labeled_comprehension
+# from cupyx.scipy.ndimage import label, gaussian_filter, binary_fill_holes, convolve, labeled_comprehension
+from scipy.ndimage import label, gaussian_filter, binary_fill_holes, convolve, labeled_comprehension
 from skimage.morphology import skeletonize
-from cupy.linalg import eigvalsh
+# from cupy.linalg import eigvalsh
+from numpy.linalg import eigvalsh
 from scipy.spatial import KDTree
 from skimage import io, img_as_ubyte
 import igraph as ig
+import time
 from mitograph.mito_object import MitoObject, Attribute
 from mitograph.graph_processor import GraphProcessor
 
@@ -36,104 +40,104 @@ def export_max_projection(image, mito_object):
         print("File Saved!")
 
 # Define the CUDA kernel for average intensity calculation
-average_intensity_kernel = cp.ElementwiseKernel(
-    'raw T image, raw int32 coords, int32 depth, int32 height, int32 width',
-    'float16 output',
-    '''
-        // Get coordinate indices for current point
-        int idx = i * 3;
-        int z = coords[idx];
-        int y = coords[idx + 1];
-        int x = coords[idx + 2];
+# average_intensity_kernel = cp.ElementwiseKernel(
+#     'raw T image, raw int32 coords, int32 depth, int32 height, int32 width',
+#     'float16 output',
+#     '''
+#         // Get coordinate indices for current point
+#         int idx = i * 3;
+#         int z = coords[idx];
+#         int y = coords[idx + 1];
+#         int x = coords[idx + 2];
         
-        // Initialize sum and count
-        T sum = 0;
+#         // Initialize sum and count
+#         T sum = 0;
         
-        // Check 6-connected neighbors
-        int dx[6] = {0, 0, 0, 0, 1, -1};
-        int dy[6] = {0, 0, 1, -1, 0, 0};
-        int dz[6] = {1, -1, 0, 0, 0, 0};
+#         // Check 6-connected neighbors
+#         int dx[6] = {0, 0, 0, 0, 1, -1};
+#         int dy[6] = {0, 0, 1, -1, 0, 0};
+#         int dz[6] = {1, -1, 0, 0, 0, 0};
         
-        // Process each neighbor
-        for (int n = 0; n < 6; n++) {
-            int nx = x + dx[n];
-            int ny = y + dy[n];
-            int nz = z + dz[n];
+#         // Process each neighbor
+#         for (int n = 0; n < 6; n++) {
+#             int nx = x + dx[n];
+#             int ny = y + dy[n];
+#             int nz = z + dz[n];
             
-            if (nz >= 0 && nz < depth && 
-                ny >= 0 && ny < height && 
-                nx >= 0 && nx < width) {
-                sum += image[nz * height * width + ny * width + nx];
-            }
-        }
+#             if (nz >= 0 && nz < depth && 
+#                 ny >= 0 && ny < height && 
+#                 nx >= 0 && nx < width) {
+#                 sum += image[nz * height * width + ny * width + nx];
+#             }
+#         }
         
-        // Calculate average
-        output = (sum * 1.0) / 6.0;
-    ''',
-    'average_intensity_kernel'
-)
+#         // Calculate average
+#         output = (sum * 1.0) / 6.0;
+#     ''',
+#     'average_intensity_kernel'
+# )
 
 # Define the CUDA kernel for smoothing edge coordinates
-smoothing_edge_coordinates_kernel = cp.ElementwiseKernel(
-    'raw T vol, raw float16 coords, int32 depth, int32 height, int32 width',
-    'float16 output_z, float16 output_y, float16 output_x',
-    '''
-        // Get coordinate indices for current point
-        int idx = i * 3;
-        int z = (int)round(coords[idx]);
-        int y = (int)round(coords[idx + 1]);
-        int x = (int)round(coords[idx + 2]);
+# smoothing_edge_coordinates_kernel = cp.ElementwiseKernel(
+#     'raw T vol, raw float16 coords, int32 depth, int32 height, int32 width',
+#     'float16 output_z, float16 output_y, float16 output_x',
+#     '''
+#         // Get coordinate indices for current point
+#         int idx = i * 3;
+#         int z = (int)round(coords[idx]);
+#         int y = (int)round(coords[idx + 1]);
+#         int x = (int)round(coords[idx + 2]);
 
-        // Check 26-neighbors
-        int ssdx[26] = {-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1};
-        int ssdy[26] = {-1,-1,-1,-1,-1,-1,-1,-1,-1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1};
-        int ssdz[26] = { 1, 1, 1, 0, 0, 0,-1,-1,-1, 1, 1, 1, 0, 0,-1,-1,-1, 1, 1, 1, 0, 0, 0,-1,-1,-1};
+#         // Check 26-neighbors
+#         int ssdx[26] = {-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1,-1, 0, 1};
+#         int ssdy[26] = {-1,-1,-1,-1,-1,-1,-1,-1,-1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+#         int ssdz[26] = { 1, 1, 1, 0, 0, 0,-1,-1,-1, 1, 1, 1, 0, 0,-1,-1,-1, 1, 1, 1, 0, 0, 0,-1,-1,-1};
 
-        int curr_val = vol[z*height*width + y*width + x];
-        int prev_idx = -1;
-        int nxt_idx = -1;
-        int neigh = 0;
+#         int curr_val = vol[z*height*width + y*width + x];
+#         int prev_idx = -1;
+#         int nxt_idx = -1;
+#         int neigh = 0;
         
-        // Process 26 neighbors and check if we find 2 new neighbor
-        for (int n = 0; n < 26 && curr_val > 0; n++) {
-            int nx = x + ssdx[n];
-            int ny = y + ssdy[n];
-            int nz = z + ssdz[n];
+#         // Process 26 neighbors and check if we find 2 new neighbor
+#         for (int n = 0; n < 26 && curr_val > 0; n++) {
+#             int nx = x + ssdx[n];
+#             int ny = y + ssdy[n];
+#             int nz = z + ssdz[n];
 
-            if (nz >= 0 && nz < depth && 
-                ny >= 0 && ny < height && 
-                nx >= 0 && nx < width) {
-                int val = vol[nz*height*width + ny*width + nx];
-                if (val == curr_val) {
-                    neigh = 0;
-                    break;
-                }
-                if (val > 0) {
-                    neigh += 1;
-                    if (prev_idx == -1) {
-                        prev_idx = val - 1;
-                    } else {
-                        nxt_idx = val - 1;
-                    }
-                }
-            }
-        }
+#             if (nz >= 0 && nz < depth && 
+#                 ny >= 0 && ny < height && 
+#                 nx >= 0 && nx < width) {
+#                 int val = vol[nz*height*width + ny*width + nx];
+#                 if (val == curr_val) {
+#                     neigh = 0;
+#                     break;
+#                 }
+#                 if (val > 0) {
+#                     neigh += 1;
+#                     if (prev_idx == -1) {
+#                         prev_idx = val - 1;
+#                     } else {
+#                         nxt_idx = val - 1;
+#                     }
+#                 }
+#             }
+#         }
 
-        if (neigh != 2) {
-            output_z = coords[idx]; 
-            output_y = coords[idx + 1];
-            output_x = coords[idx + 2];
-        } else {
-            prev_idx = 3 * prev_idx;
-            nxt_idx = 3 * nxt_idx;
-            output_z = (1.0 / 3.0) * (coords[prev_idx] + coords[idx] + coords[nxt_idx]);
-            output_y = (1.0 / 8.0) * (coords[prev_idx + 1] + 6*coords[idx + 1] + coords[nxt_idx + 1]);
-            output_x = (1.0 / 8.0) * (coords[prev_idx + 2] + 6*coords[idx + 2] + coords[nxt_idx + 2]);
-        }
+#         if (neigh != 2) {
+#             output_z = coords[idx]; 
+#             output_y = coords[idx + 1];
+#             output_x = coords[idx + 2];
+#         } else {
+#             prev_idx = 3 * prev_idx;
+#             nxt_idx = 3 * nxt_idx;
+#             output_z = (1.0 / 3.0) * (coords[prev_idx] + coords[idx] + coords[nxt_idx]);
+#             output_y = (1.0 / 8.0) * (coords[prev_idx + 1] + 6*coords[idx + 1] + coords[nxt_idx + 1]);
+#             output_x = (1.0 / 8.0) * (coords[prev_idx + 2] + 6*coords[idx + 2] + coords[nxt_idx + 2]);
+#         }
         
-    ''',
-    'smooth_edge_coordinates_kernel'
-)
+#     ''',
+#     'smooth_edge_coordinates_kernel'
+# )
 
 def scale_polydata(polydata, mito_object):
     points = polydata.points
@@ -636,27 +640,48 @@ def get_average_intensity_gpu(image_gpu, coordinates):
     numpy array of average intensities for each coordinate
     """
     
-    # Round coordinates and convert to int32
-    coords_gpu = cp.round(coordinates).astype(cp.int32)
+    # # Round coordinates and convert to int32
+    # coords_gpu = cp.round(coordinates).astype(cp.int32)
     
-    # Get image dimensions
+    # # Get image dimensions
+    # depth, height, width = IMAGE_SHAPE
+    
+    # # Initialize output array
+    # output_gpu = cp.zeros(len(coordinates), dtype="float16")
+    
+    # # Run the kernel
+    # average_intensity_kernel(
+    #     image_gpu, 
+    #     coords_gpu, 
+    #     depth, 
+    #     height, 
+    #     width,
+    #     output_gpu
+    # )
+    
+    # # Return result as numpy array
+    # return output_gpu
+    coords = cp.round(coordinates).astype(cp.int32)
     depth, height, width = IMAGE_SHAPE
-    
-    # Initialize output array
-    output_gpu = cp.zeros(len(coordinates), dtype="float16")
-    
-    # Run the kernel
-    average_intensity_kernel(
-        image_gpu, 
-        coords_gpu, 
-        depth, 
-        height, 
-        width,
-        output_gpu
-    )
-    
-    # Return result as numpy array
-    return output_gpu
+
+    neighbors = cp.array([
+        [1, 0, 0], [-1, 0, 0],
+        [0, 1, 0], [0, -1, 0],
+        [0, 0, 1], [0, 0, -1]
+    ])
+
+    output = cp.zeros(len(coords), dtype=cp.float32)
+
+    for i, (z, y, x) in enumerate(coords):
+        vals = []
+        for dz, dy, dx in neighbors:
+            nz, ny, nx = z + dz, y + dy, x + dx
+            if 0 <= nz < depth and 0 <= ny < height and 0 <= nx < width:
+                vals.append(image_gpu[nz, ny, nx])
+        if vals:
+            output[i] = cp.mean(vals)
+
+    return output
 
 def smooth_edge_coordinates(volume, points):
     """
@@ -664,28 +689,62 @@ def smooth_edge_coordinates(volume, points):
         2. Vol label and points index match for us. This will be easy indexing
     """
 
-    # Get image dimensions
+    # # Get image dimensions
+    # depth, height, width = IMAGE_SHAPE
+
+    # # Initialize output array
+    # output_gpu_z = cp.zeros(len(points), dtype=points.dtype)
+    # output_gpu_y = cp.zeros(len(points), dtype=points.dtype)
+    # output_gpu_x = cp.zeros(len(points), dtype=points.dtype)
+
+    # # Run the kernel and stack the output later
+    # smoothing_edge_coordinates_kernel(
+    #     volume,
+    #     points,
+    #     depth,
+    #     height,
+    #     width,
+    #     output_gpu_z,
+    #     output_gpu_y,
+    #     output_gpu_x
+    # )
+
+    # # Return result by stacking them across columns
+    # return cp.stack((output_gpu_z, output_gpu_y, output_gpu_x), axis=1)
     depth, height, width = IMAGE_SHAPE
 
-    # Initialize output array
-    output_gpu_z = cp.zeros(len(points), dtype=points.dtype)
-    output_gpu_y = cp.zeros(len(points), dtype=points.dtype)
-    output_gpu_x = cp.zeros(len(points), dtype=points.dtype)
+    offsets = cp.array([
+        [dz, dy, dx]
+        for dz in [-1, 0, 1]
+        for dy in [-1, 0, 1]
+        for dx in [-1, 0, 1]
+        if not (dz == 0 and dy == 0 and dx == 0)
+    ])
 
-    # Run the kernel and stack the output later
-    smoothing_edge_coordinates_kernel(
-        volume,
-        points,
-        depth,
-        height,
-        width,
-        output_gpu_z,
-        output_gpu_y,
-        output_gpu_x
-    )
+    new_points = points.copy()
 
-    # Return result by stacking them across columns
-    return cp.stack((output_gpu_z, output_gpu_y, output_gpu_x), axis=1)
+    for i, (z, y, x) in enumerate(cp.round(points).astype(int)):
+        if not (0 <= z < depth and 0 <= y < height and 0 <= x < width):
+            continue
+
+        curr_val = volume[z, y, x]
+        if curr_val <= 0:
+            continue
+
+        neighbors_idx = []
+        for dz, dy, dx in offsets:
+            nz, ny, nx = z + dz, y + dy, x + dx
+            if 0 <= nz < depth and 0 <= ny < height and 0 <= nx < width:
+                val = volume[nz, ny, nx]
+                if val > 0 and val != curr_val:
+                    neighbors_idx.append(val - 1)
+
+        if len(neighbors_idx) == 2:
+            p1 = points[neighbors_idx[0]]
+            p2 = points[neighbors_idx[1]]
+            new_points[i] = (p1 + 6 * points[i] + p2) / 8.0
+
+    return new_points
 
 def generating_graph(original_img, skeleton, mito_object):
     vol = get_junctions(skeleton)
@@ -733,74 +792,161 @@ def generating_graph(original_img, skeleton, mito_object):
     points = points[:, ::-1]
 
     edge_weight = get_edge_length(points, edges)
-    return points.get(), edges.get(), edge_weight.get(), intensities.get(), labels
+    # return points.get(), edges.get(), edge_weight.get(), intensities.get(), labels
+    return points, edges, edge_weight, intensities, labels
 
 
-def thinning3D(image_cpu, mito_object, gpu_id, _improve_skeleton_quality=True, _export_image_binary=False):
-    with cp.cuda.Device(gpu_id):
-        global IMAGE_SHAPE
-        IMAGE_SHAPE = image_cpu.shape
-        original_image = cp.asarray(image_cpu)
-        # Conversion 16-bit to 8-bit
-        Image = convert_16bit_to_8bit(original_image)
-        surface = None
+def thinning3D(image_cpu, mito_object, gpu_id,
+               _improve_skeleton_quality=True,
+               _export_image_binary=False):
 
-        if not mito_object._binary_input:
-            # Vesselness and Divergence Calculation
-            VSSS = cp.zeros_like(Image)
-            for sigma in cp.arange(mito_object._sigmai, mito_object._sigmaf + 0.5 * mito_object._dsigma, mito_object._dsigma):
-                AUX1, _, _ = get_vesselness(sigma, Image, mito_object)
-                VSSS = cp.maximum(VSSS, AUX1)  # Updating VSSS with maximum values
+    # with cp.cuda.Device(gpu_id):
 
-            ImageEnhanced = get_divergence_filter(VSSS)
+    pipeline_start = time.perf_counter()
 
-            ImageEnhanced = clear_image_boundaries(ImageEnhanced)
-            
-            Volume, component_sizes, _ = label_connected_components(ImageEnhanced, mito_object._div_threshold)
-            # Iterate over the labeled volume and remove small components
-            for component_label, size in enumerate(component_sizes):  # Labels start from 1 (0 is background)
-                if size <= 5:
-                    # Set all voxels of this component to 0
-                    ImageEnhanced[Volume == component_label] = 0
-            
-            # print("Number of components : ", ncc, " Total sizes : ", component_sizes)
-            
-            # BINARIZATION
-            Binary = binarize_and_convert_double_to_char(ImageEnhanced, mito_object._div_threshold)
+    global IMAGE_SHAPE
+    IMAGE_SHAPE = image_cpu.shape
 
-            if _improve_skeleton_quality:
-                Binary = fill_holes(Binary)
+    original_image = cp.asarray(image_cpu)
+    Image = convert_16bit_to_8bit(original_image)
+    surface = None
 
-            Binary = Binary.get()
-            surface = generate_surface(ImageEnhanced.get(), mito_object)
-            # Exporting segmented image
-            if _export_image_binary:
-                io.imsave(mito_object.FileName+"_binary.tif", img_as_ubyte(Binary))
-        else:
-            Binary = Image.get()
-            mito_object._div_threshold = 0.5
-            surface = generate_surface(Binary, mito_object)
+    # ===============================
+    # ⏱ BEFORE SKELETONIZE TIMER START
+    # ===============================
+    # cp.cuda.Stream.null.synchronize()
+    before_skel_start = time.perf_counter()
+    # ===============================
 
-        skeleton_cpu = skeletonize(Binary, method="lee")
-        coordinates, edges, edge_weight, intensity, n_junctions = generating_graph(original_image, cp.asarray(skeleton_cpu), mito_object)
+    if not mito_object._binary_input:
 
-        mito_object.attributes.append(Attribute("Volume from voxels ", len(numpy.argwhere(Binary > 0)) * mito_object._dxy * mito_object._dxy * mito_object._dz))
-        widths = estimate_tubule_width(coordinates, surface, mito_object)
-        get_volume_from_skeleton_length_and_width(edge_weight, mito_object)
-        
-        g = ig.Graph(n=len(coordinates), edges=edges, directed=False)
-        # Set vertex properties using numpy arrays directly
-        g.vs['coordinate'] = coordinates  # Storing the entire 3D coordinates as a numpy array
-        g.vs['intensity'] = intensity  # Intensity values
-        g.vs['index'] = numpy.arange(len(coordinates))  # Index as a numpy array
-        g.es['distance'] = edge_weight
-        g.vs['width'] = widths
-        g.vs["junction"] = [True] * n_junctions + [False] * (len(coordinates) - n_junctions)
-        
-        graph_proc_obj = GraphProcessor(g, mito_object)
-        skeleton_edge_sequences = graph_proc_obj.generate_edge_sequences()
+        VSSS = cp.zeros_like(Image)
 
-        export_max_projection(img_as_ubyte(Binary), mito_object)
-        surface.save(mito_object.FileName + "_mitosurface.vtk")
-        skeleton_vtk = generate_skeleton(g, skeleton_edge_sequences).clean()
-        skeleton_vtk.save(mito_object.FileName + "_skeleton.vtk")
+        for sigma in cp.arange(
+            mito_object._sigmai,
+            mito_object._sigmaf + 0.5 * mito_object._dsigma,
+            mito_object._dsigma
+        ):
+            AUX1, _, _ = get_vesselness(sigma, Image, mito_object)
+            VSSS = cp.maximum(VSSS, AUX1)
+
+        ImageEnhanced = get_divergence_filter(VSSS)
+        ImageEnhanced = clear_image_boundaries(ImageEnhanced)
+
+        Volume, component_sizes, _ = label_connected_components(
+            ImageEnhanced,
+            mito_object._div_threshold
+        )
+
+        for component_label, size in enumerate(component_sizes):
+            if size <= 5:
+                ImageEnhanced[Volume == component_label] = 0
+
+        Binary = binarize_and_convert_double_to_char(
+            ImageEnhanced,
+            mito_object._div_threshold
+        )
+
+        if _improve_skeleton_quality:
+            Binary = fill_holes(Binary)
+
+        # Binary = Binary.get()
+        # surface = generate_surface(ImageEnhanced.get(), mito_object)
+        surface = generate_surface(ImageEnhanced, mito_object)
+
+        if _export_image_binary:
+            io.imsave(
+                mito_object.FileName + "_binary.tif",
+                img_as_ubyte(Binary)
+            )
+
+    else:
+        # Binary = Image.get()
+        Binary = Image
+        mito_object._div_threshold = 0.5
+        surface = generate_surface(Binary, mito_object)
+
+    # ===============================
+    # ⏱ BEFORE SKELETONIZE TIMER END
+    # ===============================
+    # cp.cuda.Stream.null.synchronize()
+    before_skel_end = time.perf_counter()
+    print(f"[TIME] Before skeletonize: {before_skel_end - before_skel_start:.4f} sec")
+    # ===============================
+
+
+    # ===============================
+    # ⏱ SKELETONIZE TIMER START
+    # ===============================
+    skel_start = time.perf_counter()
+    # ===============================
+
+    skeleton_cpu = skeletonize(Binary, method="lee")
+
+    # ===============================
+    # ⏱ SKELETONIZE TIMER END
+    # ===============================
+    skel_end = time.perf_counter()
+    print(f"[TIME] Skeletonize (Lee 3D): {skel_end - skel_start:.4f} sec")
+    # ===============================
+
+
+    # ===============================
+    # ⏱ AFTER SKELETONIZE TIMER START
+    # ===============================
+    after_skel_start = time.perf_counter()
+    # ===============================
+
+    coordinates, edges, edge_weight, intensity, n_junctions = generating_graph(
+        original_image,
+        cp.asarray(skeleton_cpu),
+        mito_object
+    )
+
+    mito_object.attributes.append(
+        Attribute(
+            "Volume from voxels ",
+            len(numpy.argwhere(Binary > 0))
+            * mito_object._dxy
+            * mito_object._dxy
+            * mito_object._dz
+        )
+    )
+
+    widths = estimate_tubule_width(coordinates, surface, mito_object)
+    get_volume_from_skeleton_length_and_width(edge_weight, mito_object)
+
+    g = ig.Graph(n=len(coordinates), edges=edges, directed=False)
+    g.vs['coordinate'] = coordinates
+    g.vs['intensity'] = intensity
+    g.vs['index'] = numpy.arange(len(coordinates))
+    g.es['distance'] = edge_weight
+    g.vs['width'] = widths
+    g.vs["junction"] = [True] * n_junctions + [False] * (len(coordinates) - n_junctions)
+
+    graph_proc_obj = GraphProcessor(g, mito_object)
+    skeleton_edge_sequences = graph_proc_obj.generate_edge_sequences()
+
+    export_max_projection(img_as_ubyte(Binary), mito_object)
+    surface.save(mito_object.FileName + "_mitosurface.vtk")
+
+    skeleton_vtk = generate_skeleton(g, skeleton_edge_sequences).clean()
+    skeleton_vtk.save(mito_object.FileName + "_skeleton.vtk")
+
+    # ===============================
+    # ⏱ AFTER SKELETONIZE TIMER END
+    # ===============================
+    # cp.cuda.Stream.null.synchronize()
+    after_skel_end = time.perf_counter()
+    print(f"[TIME] After skeletonize: {after_skel_end - after_skel_start:.4f} sec")
+    # ===============================
+
+
+    # ===============================
+    # ⏱ TOTAL PIPELINE TIME
+    # ===============================
+    # cp.cuda.Stream.null.synchronize()
+    pipeline_end = time.perf_counter()
+    print("=" * 50)
+    print(f"[TIME] TOTAL PIPELINE: {pipeline_end - pipeline_start:.4f} sec")
+    print("=" * 50)
